@@ -12,7 +12,7 @@
     "knip": "knip",
     "lint": "eslint .",
     "prebuild": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
-    "smoke:stage": "tsx src/scripts/stage-audio-smoke.ts",
+    "smoke:stage": "tsx src/audio-smoke.ts",
     "start": "tsx src/index.ts",
     "test": "vitest run",
     "type-check": "tsc --project tsconfig.json --noEmit"

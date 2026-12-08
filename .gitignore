@@ -21,3 +21,4 @@ data/timekeeper-history.json
 .idea/
 .vscode/
 *.tsbuildinfo
+*.vvproj

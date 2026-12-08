@@ -11,16 +11,16 @@ import {
 } from "@discordjs/voice";
 import { ChannelType, Client, Events, GatewayIntentBits } from "discord.js";
 
-import { timekeeperConfig } from "../features/timekeeper/config.js";
-import { buildTimekeeperTimeline } from "../features/timekeeper/timeline.js";
-import { attachVoiceDebugging, logVoiceStateSnapshot } from "../features/timekeeper/voice-debug.js";
+import { timekeeperConfig } from "./features/timekeeper/config.js";
+import { buildTimekeeperTimeline } from "./features/timekeeper/timeline.js";
+import { attachVoiceDebugging, logVoiceStateSnapshot } from "./features/timekeeper/voice-debug.js";
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
 });
 
 client.once(Events.ClientReady, async (readyClient) => {
-  console.log(`stage-audio-smoke ready as ${readyClient.user.tag}`);
+  console.log(`audio-smoke ready as ${readyClient.user.tag}`);
 
   const channel = await readyClient.channels.fetch(timekeeperConfig.voiceChannelId);
   if (!channel?.isVoiceBased()) {

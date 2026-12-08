@@ -77,5 +77,5 @@ Current behavior:
 Before using it:
 
 - Replace `textChannelId` and `voiceChannelId` with real Discord channel IDs
-- Keep the generated wav files under `tmp-audio/`
+- Keep the generated wav files under `timekeeper-audio/`
 - Ensure the bot can `View Channel`, `Send Messages`, `Connect`, and `Speak`
