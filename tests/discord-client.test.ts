@@ -1,7 +1,7 @@
 import { GatewayIntentBits } from "discord.js";
 import { describe, expect, it } from "vitest";
 
-import { createDiscordClient } from "../src/bot/create-discord-client.js";
+import { createDiscordClient } from "../src/discord-client.js";
 
 describe("createDiscordClient", () => {
   it("enables non-privileged intents required for reaction and voice features", () => {

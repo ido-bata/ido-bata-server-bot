@@ -10,7 +10,7 @@ The bot runtime is Node via `tsx`, **not** Bun. This is intentional — Discord 
 
 ```text
 src/index.ts
-├── createDiscordClient(...)            # src/bot/create-discord-client.ts
+├── createDiscordClient(...)            # src/discord-client.ts
 ├── readConfig(process.env)             # src/config.ts
 ├── registerReactionRoleHandlers(...)   # src/features/reaction-roles/handler.ts
 └── registerTimekeeper(...)             # src/features/timekeeper/service.ts
@@ -20,7 +20,7 @@ src/index.ts
 
 - `src/index.ts` — composition root
 - `src/config.ts` — Zod-validated env → `BotConfig`
-- `src/bot/create-discord-client.ts` — constructs `Client` with intents (`Guilds`, `GuildMessages`, `GuildMessageReactions`, `GuildVoiceStates`; adds `MessageContent` only when enabled)
+- `src/discord-client.ts` — constructs `Client` with intents (`Guilds`, `GuildMessages`, `GuildMessageReactions`, `GuildVoiceStates`; adds `MessageContent` only when enabled)
 - `src/features/reaction-roles/` — `config.ts` holds the rule list; `handler.ts` registers `MessageReactionAdd`/`Remove` listeners. Uses a DI seam (`HandlerDependencies`) so the role-lookup and member-fetch logic can be replaced in tests
 - `src/features/timekeeper/` — daily pomodoro-style scheduler. Submodules:
   - `config.ts` — JST start time, channel IDs, phase list
@@ -32,15 +32,15 @@ src/index.ts
   - `engagement.ts` — check-in buttons, attendance persistence (`data/timekeeper-history.json`), Wikipedia-powered fortune summary at session end
   - `wikipedia.ts` — fetches a random JA Wikipedia topic with a hardcoded fallback
   - `voice-debug.ts` — structured JSON logging around `@discordjs/voice` (errors only by default; state-change handlers are commented out)
-- `src/scripts/stage-audio-smoke.ts` — joins the configured voice channel, plays the first timeline clip, then exits
+- `src/audio-smoke.ts` — joins the configured voice channel, plays the first timeline clip, then exits
 - `tests/` — vitest specs that mirror `src/` layout (`config.test.ts`, `timekeeper-timeline.test.ts`, `timekeeper-engagement.test.ts`, etc.)
 
 ## Timekeeper timeline model
 
-`buildTimekeeperTimeline()` in `src/features/timekeeper/timeline.ts` constructs exactly 12 events for the default 5-phase config. Each event has a numeric `order` (1–12) that maps to a WAV filename in `tmp-audio/`:
+`buildTimekeeperTimeline()` in `src/features/timekeeper/timeline.ts` constructs exactly 12 events for the default 5-phase config. Each event has a numeric `order` (1–12) that maps to a WAV filename in `timekeeper-audio/`:
 
-- `NNN_<name>.wav` where `NNN` is the zero-padded `order`
-- Files are listed via `readdirSync` and matched by the leading 3-digit prefix
+- `NNN_<name>.wav` where `NNN` is the zero-padded `order`; clips live under `timekeeper-audio/phase-cues/` and `timekeeper-audio/time-cues/`
+- Files are listed via recursive `readdirSync` and matched by the leading 3-digit prefix of the basename
 - Missing audio files throw at session start
 
 Adding/reordering phases requires updating both `timekeeperConfig.phases` and the 12-event list in `buildTimekeeperTimeline` (it indexes `phases[0..4]` directly — extending beyond 5 phases requires editing that function).

@@ -31,7 +31,7 @@ This file is the dispatcher for AI coding agents (Codex, Claude Code, or any loc
 - `bun run knip` — unused files / dependencies / exports (`knip.json`)
 - `bun run test` — Vitest once
 - `bun run build` — type-check + emit to `dist/` (`prebuild` wipes `dist/`)
-- `bun run smoke:stage` — `src/scripts/stage-audio-smoke.ts` to verify voice playback in a stage channel
+- `bun run smoke:stage` — `src/audio-smoke.ts` to verify voice playback in a stage channel
 
 Single-test invocation: `bun run test -- tests/timekeeper-timeline.test.ts` or `bun run test -- -t "describe phrase"`.
 
