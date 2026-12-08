@@ -1,9 +1,8 @@
 import "dotenv/config";
 
 import { Events } from "discord.js";
-
-import { createDiscordClient } from "./discord-client.js";
 import { readConfig } from "./config.js";
+import { createDiscordClient } from "./discord-client.js";
 import { registerReactionRoleHandlers } from "./features/reaction-roles/handler.js";
 import { registerTimekeeper } from "./features/timekeeper/service.js";
 
