@@ -2,6 +2,11 @@ import { InteractionContextType, PermissionFlagsBits, SlashCommandBuilder } from
 
 import type { SlashCommandDefinition } from "../slash-commands/types.js";
 import { buildAnnounceModal } from "./modal.js";
+import type { AnnounceAccessCheck } from "./permissions.js";
+
+export type AnnounceCommandDeps = {
+  checkAccess?: AnnounceAccessCheck;
+};
 
 /**
  * `/announce` — guild-only announcement composer. Opens the title/body/
@@ -18,7 +23,7 @@ export const announceCommand: SlashCommandDefinition = {
       .setName("announce")
       .setDescription("Create an accent-colored announcement in this channel.")
       .setContexts(InteractionContextType.Guild) as SlashCommandBuilder,
-  execute: async ({ interaction }) => {
+  execute: async ({ interaction }, deps) => {
     const inGuild =
       (typeof interaction.inGuild === "function"
         ? interaction.inGuild()
@@ -36,6 +41,23 @@ export const announceCommand: SlashCommandDefinition = {
         ephemeral: true,
       });
       return;
+    }
+    // Fresh effective-permission resolution at command start: the
+    // interaction bitfield above is only a fast gate — channel/thread
+    // overwrites, private-thread membership, and the bot's own posting
+    // rights are verified through the shared /anon permission pipeline.
+    // The confirm step re-runs the same check before the public send.
+    const checkAccess = (deps as AnnounceCommandDeps | undefined)?.checkAccess;
+    if (checkAccess && interaction.guildId && interaction.channelId) {
+      const access = await checkAccess({
+        guildId: interaction.guildId,
+        channelId: interaction.channelId,
+        userId: interaction.user.id,
+      });
+      if (!access.ok) {
+        await interaction.reply({ content: access.reason, ephemeral: true });
+        return;
+      }
     }
     await interaction.showModal(buildAnnounceModal() as never);
   },
