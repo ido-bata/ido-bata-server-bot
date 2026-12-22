@@ -7,8 +7,9 @@ import { isSpotifyConfigured, type SpotifyConfig } from "./config.js";
 import type { NowPlayingMessagePayload } from "./formatter.js";
 import {
   createSpotifyNowPlayingHandler,
-  type NowPlayingCardEditResult,
+  type NowPlayingCardOutcome,
   type NowPlayingHandlerResult,
+  type NowPlayingSendResult,
 } from "./handler.js";
 import { NowPlayingStore } from "./state.js";
 
@@ -81,13 +82,13 @@ async function resolveDmChannel(
 }
 
 export type SpotifyCardOps = {
-  sendEmbed: (userId: string, payload: NowPlayingMessagePayload) => Promise<string | null>;
+  sendEmbed: (userId: string, payload: NowPlayingMessagePayload) => Promise<NowPlayingSendResult>;
   editEmbed: (
     userId: string,
     messageId: string,
     payload: NowPlayingMessagePayload,
-  ) => Promise<NowPlayingCardEditResult>;
-  deleteEmbed: (userId: string, messageId: string) => Promise<void>;
+  ) => Promise<NowPlayingCardOutcome>;
+  deleteEmbed: (userId: string, messageId: string) => Promise<NowPlayingCardOutcome>;
 };
 
 /**
@@ -111,23 +112,34 @@ function isMissingMessageError(error: unknown): boolean {
  * and the legacy sweep are directly testable against fake Discord objects.
  */
 export function createSpotifyCardOps(client: Client, config: SpotifyConfig): SpotifyCardOps {
+  /**
+   * Place a new card and classify the outcome. `"unsent"` is returned
+   * only when no send was ever attempted (target unresolvable) — the
+   * handler may safely retry. A thrown send or an id-less response is
+   * `"unknown"`: Discord may hold a card the bot cannot track.
+   */
   const sendEmbed = async (
     userId: string,
     payload: NowPlayingMessagePayload,
-  ): Promise<string | null> => {
-    const target = await resolveEmbedTarget(client, config, userId);
+  ): Promise<NowPlayingSendResult> => {
+    const target = await resolveEmbedTarget(client, config, userId).catch(() => null);
     if (!target) {
-      return null;
+      return { kind: "unsent" };
     }
-    const message = await target.send(payload);
-    return message ? (extractMessageId(message) ?? null) : null;
+    try {
+      const message = await target.send(payload);
+      const messageId = message ? extractMessageId(message) : null;
+      return messageId ? { kind: "sent", messageId } : { kind: "unknown" };
+    } catch {
+      return { kind: "unknown" };
+    }
   };
 
   const editEmbed = async (
     userId: string,
     messageId: string,
     payload: NowPlayingMessagePayload,
-  ): Promise<NowPlayingCardEditResult> => {
+  ): Promise<NowPlayingCardOutcome> => {
     const target = await resolveEmbedTarget(client, config, userId);
     if (!target) {
       return "unknown";
@@ -149,16 +161,34 @@ export function createSpotifyCardOps(client: Client, config: SpotifyConfig): Spo
     }
   };
 
-  const deleteEmbed = async (userId: string, messageId: string): Promise<void> => {
+  /**
+   * Delete the tracked card, classifying the outcome so the handler can
+   * retain the reference until the delete is confirmed or the message is
+   * proven missing. An unresolvable target, a failed fetch, or a failed
+   * delete are all `"unknown"` — the card may still exist, so the caller
+   * must keep `embedMessageId` and retry rather than treat the message
+   * as gone.
+   */
+  const deleteEmbed = async (userId: string, messageId: string): Promise<NowPlayingCardOutcome> => {
     const target = await resolveEmbedTarget(client, config, userId);
     if (!target) {
-      return;
+      return "unknown";
     }
-    const fetched = await fetchMessage(target, messageId).catch(() => null);
+    let fetched: EditableMessage | null;
+    try {
+      fetched = await fetchMessage(target, messageId);
+    } catch (error) {
+      return isMissingMessageError(error) ? "missing" : "unknown";
+    }
     if (!fetched) {
-      return;
+      return "unknown";
     }
-    await fetched.delete().catch(() => undefined);
+    try {
+      await fetched.delete();
+      return "ok";
+    } catch (error) {
+      return isMissingMessageError(error) ? "missing" : "unknown";
+    }
   };
 
   return { sendEmbed, editEmbed, deleteEmbed };

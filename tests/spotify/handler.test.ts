@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   createSpotifyNowPlayingHandler,
+  type NowPlayingSendResult,
   type PresenceUpdateInput,
 } from "../../src/features/spotify/handler.js";
 import { NowPlayingStore } from "../../src/features/spotify/state.js";
@@ -33,7 +34,7 @@ function presence(overrides: Partial<PresenceUpdateInput> = {}): PresenceUpdateI
 
 describe("spotify now-playing handler", () => {
   it("starts a new entry and sends an embed when Spotify is detected", async () => {
-    const sendEmbed = vi.fn(async () => "msg-1");
+    const sendEmbed = vi.fn(async () => ({ kind: "sent" as const, messageId: "msg-1" }));
     const editEmbed = vi.fn(async () => "ok" as const);
     const deleteEmbed = vi.fn();
     const store = new NowPlayingStore(60_000);
@@ -62,7 +63,7 @@ describe("spotify now-playing handler", () => {
   });
 
   it("refreshes the entry timestamp when the same track is reported again", async () => {
-    const sendEmbed = vi.fn(async () => "msg-1");
+    const sendEmbed = vi.fn(async () => ({ kind: "sent" as const, messageId: "msg-1" }));
     const editEmbed = vi.fn(async () => "ok" as const);
     const deleteEmbed = vi.fn();
     const store = new NowPlayingStore(60_000);
@@ -86,9 +87,9 @@ describe("spotify now-playing handler", () => {
   });
 
   it("removes the entry and deletes the embed when Spotify stops", async () => {
-    const sendEmbed = vi.fn(async () => "msg-1");
+    const sendEmbed = vi.fn(async () => ({ kind: "sent" as const, messageId: "msg-1" }));
     const editEmbed = vi.fn(async () => "ok" as const);
-    const deleteEmbed = vi.fn(async () => undefined);
+    const deleteEmbed = vi.fn(async () => "ok" as const);
     const store = new NowPlayingStore(60_000);
     const handler = createSpotifyNowPlayingHandler({
       store,
@@ -140,7 +141,7 @@ describe("spotify now-playing handler", () => {
   });
 
   it("edits the existing message in place when the track changes", async () => {
-    const sendEmbed = vi.fn(async () => "msg-1");
+    const sendEmbed = vi.fn(async () => ({ kind: "sent" as const, messageId: "msg-1" }));
     const editEmbed = vi.fn(async () => "ok" as const);
     const deleteEmbed = vi.fn();
     const store = new NowPlayingStore(60_000);
@@ -176,11 +177,11 @@ describe("spotify now-playing handler", () => {
 
   it("replaces the card only when editEmbed reports the old message missing", async () => {
     const sendEmbed = vi
-      .fn<() => Promise<string>>()
-      .mockResolvedValueOnce("msg-1")
-      .mockResolvedValue("msg-2");
+      .fn<() => Promise<{ kind: "sent"; messageId: string }>>()
+      .mockResolvedValueOnce({ kind: "sent", messageId: "msg-1" })
+      .mockResolvedValue({ kind: "sent", messageId: "msg-2" });
     const editEmbed = vi.fn(async () => "missing" as const);
-    const deleteEmbed = vi.fn(async () => undefined);
+    const deleteEmbed = vi.fn(async () => "ok" as const);
     const store = new NowPlayingStore(60_000);
     const handler = createSpotifyNowPlayingHandler({
       store,
@@ -203,9 +204,9 @@ describe("spotify now-playing handler", () => {
   });
 
   it("keeps tracking the old card and skips sendEmbed when editEmbed reports unknown", async () => {
-    const sendEmbed = vi.fn(async () => "msg-1");
+    const sendEmbed = vi.fn(async () => ({ kind: "sent" as const, messageId: "msg-1" }));
     const editEmbed = vi.fn(async () => "unknown" as const);
-    const deleteEmbed = vi.fn(async () => undefined);
+    const deleteEmbed = vi.fn(async () => "ok" as const);
     const store = new NowPlayingStore(60_000);
     const handler = createSpotifyNowPlayingHandler({
       store,
@@ -237,7 +238,7 @@ describe("spotify now-playing handler", () => {
   });
 
   it("treats a thrown editEmbed as unknown and retries on the next update", async () => {
-    const sendEmbed = vi.fn(async () => "msg-1");
+    const sendEmbed = vi.fn(async () => ({ kind: "sent" as const, messageId: "msg-1" }));
     const editEmbed = vi
       .fn<() => Promise<"ok" | "missing" | "unknown">>()
       .mockRejectedValueOnce(new Error("socket hangup"))
@@ -267,9 +268,9 @@ describe("spotify now-playing handler", () => {
   });
 
   it("prunes a pending card through its tracked old message id", async () => {
-    const sendEmbed = vi.fn(async () => "msg-1");
+    const sendEmbed = vi.fn(async () => ({ kind: "sent" as const, messageId: "msg-1" }));
     const editEmbed = vi.fn(async () => "unknown" as const);
-    const deleteEmbed = vi.fn(async () => undefined);
+    const deleteEmbed = vi.fn(async () => "ok" as const);
     const store = new NowPlayingStore(1_000);
     let currentTime = 1_000;
     const handler = createSpotifyNowPlayingHandler({
@@ -296,8 +297,8 @@ describe("spotify now-playing handler", () => {
   });
 
   it("prunes stale entries and reports them", async () => {
-    const sendEmbed = vi.fn(async () => "msg-1");
-    const deleteEmbed = vi.fn(async () => undefined);
+    const sendEmbed = vi.fn(async () => ({ kind: "sent" as const, messageId: "msg-1" }));
+    const deleteEmbed = vi.fn(async () => "ok" as const);
     const store = new NowPlayingStore(1_000);
     let currentTime = 1_000;
     const handler = createSpotifyNowPlayingHandler({
@@ -321,8 +322,8 @@ describe("spotify now-playing handler", () => {
   });
 
   it("stopFor clears the entry for a specific user with the requested reason", async () => {
-    const sendEmbed = vi.fn(async () => "msg-1");
-    const deleteEmbed = vi.fn(async () => undefined);
+    const sendEmbed = vi.fn(async () => ({ kind: "sent" as const, messageId: "msg-1" }));
+    const deleteEmbed = vi.fn(async () => "ok" as const);
     const store = new NowPlayingStore(60_000);
     const handler = createSpotifyNowPlayingHandler({
       store,
@@ -344,5 +345,257 @@ describe("spotify now-playing handler", () => {
     const store = new NowPlayingStore(60_000);
     const handler = createSpotifyNowPlayingHandler({ store });
     expect(await handler.stopFor("user-unknown", "ended")).toBeNull();
+  });
+});
+
+describe("spotify now-playing delete retention", () => {
+  it("retains the card reference when stop delete outcome is unknown, then retries", async () => {
+    const sendEmbed = vi.fn(async () => ({ kind: "sent" as const, messageId: "msg-1" }));
+    const deleteEmbed = vi
+      .fn<() => Promise<"ok" | "missing" | "unknown">>()
+      .mockResolvedValueOnce("unknown")
+      .mockResolvedValue("ok");
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({ store, sendEmbed, deleteEmbed });
+
+    await handler.onPresenceUpdate(presence());
+    const stopped = await handler.onPresenceUpdate(
+      presence({ activities: [{ type: ActivityType.Playing, name: "VS Code" }] }),
+    );
+
+    // The card may still exist: the reference is NOT dropped.
+    expect(stopped?.kind).toBe("removed");
+    if (stopped?.kind === "removed") {
+      expect(stopped.cleanupPending).toBe(true);
+    }
+    const pending = store.get("user-1");
+    expect(pending?.embedMessageId).toBe("msg-1");
+    expect(pending?.stopping).toBe(true);
+
+    // The next no-track presence update retries the same reference.
+    const retry = await handler.onPresenceUpdate(
+      presence({ activities: [{ type: ActivityType.Playing, name: "VS Code" }] }),
+    );
+    expect(retry.kind).toBe("removed");
+    if (retry.kind === "removed") {
+      expect(retry.cleanupPending).toBe(false);
+    }
+    expect(deleteEmbed).toHaveBeenLastCalledWith("user-1", "msg-1");
+    expect(store.get("user-1")).toBeUndefined();
+  });
+
+  it("drops the reference immediately when the delete reports the card missing", async () => {
+    const sendEmbed = vi.fn(async () => ({ kind: "sent" as const, messageId: "msg-1" }));
+    const deleteEmbed = vi.fn(async () => "missing" as const);
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({ store, sendEmbed, deleteEmbed });
+
+    await handler.onPresenceUpdate(presence());
+    const stopped = await handler.stopFor("user-1", "ended");
+
+    expect(stopped?.kind).toBe("removed");
+    if (stopped?.kind === "removed") {
+      expect(stopped.cleanupPending).toBe(false);
+    }
+    expect(store.get("user-1")).toBeUndefined();
+  });
+
+  it("keeps a stopping entry through prune and retries the delete next pass", async () => {
+    const sendEmbed = vi.fn(async () => ({ kind: "sent" as const, messageId: "msg-1" }));
+    const deleteEmbed = vi
+      .fn<() => Promise<"ok" | "missing" | "unknown">>()
+      .mockResolvedValueOnce("unknown")
+      .mockResolvedValueOnce("unknown")
+      .mockResolvedValue("ok");
+    const store = new NowPlayingStore(60_000);
+    let currentTime = 1_000;
+    const handler = createSpotifyNowPlayingHandler({
+      store,
+      sendEmbed,
+      deleteEmbed,
+      now: () => currentTime,
+    });
+
+    await handler.onPresenceUpdate(presence());
+    await handler.stopFor("user-1", "left");
+    expect(store.get("user-1")?.stopping).toBe(true);
+
+    // Not stale yet, but stopping entries are retried every pass.
+    currentTime = 2_000;
+    const first = await handler.pruneStale();
+    expect(first).toHaveLength(1);
+    expect(store.get("user-1")?.embedMessageId).toBe("msg-1");
+
+    const second = await handler.pruneStale();
+    expect(second).toHaveLength(1);
+    expect(store.get("user-1")).toBeUndefined();
+    expect(deleteEmbed).toHaveBeenCalledTimes(3);
+  });
+
+  it("clears stopping when the user resumes — the old card is edited, not duplicated", async () => {
+    const sendEmbed = vi.fn(async () => ({ kind: "sent" as const, messageId: "msg-1" }));
+    const editEmbed = vi.fn(async () => "ok" as const);
+    const deleteEmbed = vi
+      .fn<() => Promise<"ok" | "missing" | "unknown">>()
+      .mockResolvedValueOnce("unknown");
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({
+      store,
+      sendEmbed,
+      editEmbed,
+      deleteEmbed,
+    });
+
+    await handler.onPresenceUpdate(presence());
+    await handler.onPresenceUpdate(
+      presence({ activities: [{ type: ActivityType.Playing, name: "VS Code" }] }),
+    );
+    expect(store.get("user-1")?.stopping).toBe(true);
+
+    const resumed = await handler.onPresenceUpdate(presence());
+    expect(resumed.kind).toBe("started");
+    expect(editEmbed).toHaveBeenCalledWith("user-1", "msg-1", expect.anything());
+    expect(sendEmbed).toHaveBeenCalledTimes(1);
+    const entry = store.get("user-1");
+    expect(entry?.stopping).toBeUndefined();
+    expect(entry?.embedMessageId).toBe("msg-1");
+  });
+});
+
+describe("spotify now-playing per-user serialization", () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  it("serializes concurrent first presences into a single card send", async () => {
+    const gate = deferred<NowPlayingSendResult>();
+    const sendEmbed = vi.fn(() => gate.promise);
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({ store, sendEmbed });
+
+    const first = handler.onPresenceUpdate(presence());
+    const second = handler.onPresenceUpdate(presence({ displayName: "alice-2" }));
+    // Let both reach the send gate, then release.
+    await vi.waitFor(() => expect(sendEmbed).toHaveBeenCalledTimes(1));
+    gate.resolve({ kind: "sent", messageId: "msg-1" });
+    const [r1, r2] = await Promise.all([first, second]);
+
+    expect(sendEmbed).toHaveBeenCalledTimes(1);
+    expect(r1.kind).toBe("started");
+    // The second update sees the settled entry and takes the fast path.
+    expect(r2.kind).toBe("updated");
+    expect(store.get("user-1")?.embedMessageId).toBe("msg-1");
+  });
+
+  it("a stop issued during an in-flight send is not lost", async () => {
+    const gate = deferred<NowPlayingSendResult>();
+    const sendEmbed = vi.fn(() => gate.promise);
+    const deleteEmbed = vi.fn(async () => "ok" as const);
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({ store, sendEmbed, deleteEmbed });
+
+    const started = handler.onPresenceUpdate(presence());
+    await vi.waitFor(() => expect(sendEmbed).toHaveBeenCalledTimes(1));
+    const stopped = handler.stopFor("user-1", "left");
+    gate.resolve({ kind: "sent", messageId: "msg-1" });
+    await started;
+    const result = await stopped;
+
+    // The stop ran after the send settled and removed the new card.
+    expect(result?.kind).toBe("removed");
+    expect(deleteEmbed).toHaveBeenCalledWith("user-1", "msg-1");
+    expect(store.get("user-1")).toBeUndefined();
+  });
+
+  it("a prune racing an in-flight update does not remove the fresh entry", async () => {
+    const gate = deferred<NowPlayingSendResult>();
+    const sendEmbed = vi.fn(() => gate.promise);
+    const deleteEmbed = vi.fn(async () => "ok" as const);
+    const store = new NowPlayingStore(1_000);
+    let currentTime = 1_000;
+    const handler = createSpotifyNowPlayingHandler({
+      store,
+      sendEmbed,
+      deleteEmbed,
+      now: () => currentTime,
+    });
+
+    const started = handler.onPresenceUpdate(presence());
+    await vi.waitFor(() => expect(sendEmbed).toHaveBeenCalledTimes(1));
+    currentTime = 5_000; // entry looks stale by timestamp mid-flight
+    const pruning = handler.pruneStale();
+    gate.resolve({ kind: "sent", messageId: "msg-1" });
+    await started;
+    const results = await pruning;
+
+    // pruneUser re-reads inside the chain: the settled entry is fresh.
+    expect(results).toHaveLength(0);
+    expect(store.get("user-1")?.embedMessageId).toBe("msg-1");
+    expect(deleteEmbed).not.toHaveBeenCalled();
+  });
+
+  it("treats a thrown sendEmbed as an unknown outcome without losing the entry", async () => {
+    const sendEmbed = vi.fn(async () => {
+      throw new Error("socket hangup");
+    });
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({ store, sendEmbed });
+
+    const result = await handler.onPresenceUpdate(presence());
+    expect(result.kind).toBe("started");
+    const entry = store.get("user-1");
+    expect(entry?.track.title).toBe("Never Gonna Give You Up");
+    expect(entry?.embedMessageId).toBeNull();
+    expect(entry?.cardPending).toBe(true);
+    expect(entry?.sendUnknown).toBe(true);
+
+    // The next update does not blindly resend — the outcome was unknown.
+    await handler.onPresenceUpdate(presence());
+    expect(sendEmbed).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries the send on the next update when the outcome was proven unsent", async () => {
+    const sendEmbed = vi
+      .fn<() => Promise<NowPlayingSendResult>>()
+      .mockResolvedValueOnce({ kind: "unsent" })
+      .mockResolvedValueOnce({ kind: "sent", messageId: "msg-9" });
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({ store, sendEmbed });
+
+    const first = await handler.onPresenceUpdate(presence());
+    expect(first.kind).toBe("started");
+    expect(store.get("user-1")?.embedMessageId).toBeNull();
+    expect(store.get("user-1")?.sendUnknown).toBeUndefined();
+
+    // `unsent` means nothing reached Discord, so the next update retries.
+    const second = await handler.onPresenceUpdate(presence());
+    expect(second.kind).toBe("started");
+    expect(sendEmbed).toHaveBeenCalledTimes(2);
+    expect(store.get("user-1")?.embedMessageId).toBe("msg-9");
+    expect(store.get("user-1")?.cardPending).toBe(false);
+  });
+
+  it("serializes per user — different listeners proceed independently", async () => {
+    const gateA = deferred<NowPlayingSendResult>();
+    const sendEmbed = vi.fn((userId: string) =>
+      userId === "user-1"
+        ? gateA.promise
+        : Promise.resolve({ kind: "sent" as const, messageId: "msg-b" }),
+    );
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({ store, sendEmbed });
+
+    const a = handler.onPresenceUpdate(presence());
+    const b = handler.onPresenceUpdate(presence({ userId: "user-2", displayName: "bob" }));
+    await vi.waitFor(() => expect(sendEmbed).toHaveBeenCalledTimes(2));
+    gateA.resolve({ kind: "sent", messageId: "msg-a" });
+    await Promise.all([a, b]);
+
+    expect(store.get("user-1")?.embedMessageId).toBe("msg-a");
+    expect(store.get("user-2")?.embedMessageId).toBe("msg-b");
   });
 });
