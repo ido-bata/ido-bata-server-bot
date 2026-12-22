@@ -10,6 +10,16 @@ import type {
   privacyCommand as PrivacyCommandFn,
 } from "../../src/features/slash-commands/privacy.js";
 import { handlePrivacyButton, privacyCommand } from "../../src/features/slash-commands/privacy.js";
+import { collectComponentText } from "../lib/component-text.js";
+
+const V2_FLAGS = 32768 | 64; // IsComponentsV2 | Ephemeral
+
+type CapturedOptions = {
+  content?: string;
+  components?: unknown[];
+  ephemeral?: boolean;
+  flags?: number;
+};
 
 function makeInteraction(overrides: Record<string, unknown> = {}): {
   user: { id: string };
@@ -19,47 +29,61 @@ function makeInteraction(overrides: Record<string, unknown> = {}): {
   followUp: ReturnType<typeof vi.fn>;
   options: { getSubcommand: () => string };
   customId: string;
-  __replies: Array<{ content?: string; components?: unknown[]; ephemeral?: boolean }>;
-  __updates: Array<{ content?: string; components?: unknown[]; ephemeral?: boolean }>;
+  __replies: CapturedOptions[];
+  __updates: CapturedOptions[];
+  __followUps: CapturedOptions[];
 } {
-  const replies: Array<{ content?: string; components?: unknown[]; ephemeral?: boolean }> = [];
-  const updates: Array<{ content?: string; components?: unknown[]; ephemeral?: boolean }> = [];
+  const replies: CapturedOptions[] = [];
+  const updates: CapturedOptions[] = [];
+  const followUps: CapturedOptions[] = [];
   return {
     user: { id: "user-1" },
     isRepliable: () => true,
-    reply: vi.fn(
-      async (opts: { content?: string; components?: unknown[]; ephemeral?: boolean }) => {
-        replies.push(opts);
-        return undefined;
-      },
-    ),
-    update: vi.fn(
-      async (opts: { content?: string; components?: unknown[]; ephemeral?: boolean }) => {
-        updates.push(opts);
-        return undefined;
-      },
-    ),
-    followUp: vi.fn(async () => undefined),
+    reply: vi.fn(async (opts: CapturedOptions) => {
+      replies.push(opts);
+      return undefined;
+    }),
+    update: vi.fn(async (opts: CapturedOptions) => {
+      updates.push(opts);
+      return undefined;
+    }),
+    followUp: vi.fn(async (opts: CapturedOptions) => {
+      followUps.push(opts);
+      return undefined;
+    }),
     options: { getSubcommand: () => "status" },
     customId: "",
     __replies: replies,
     __updates: updates,
+    __followUps: followUps,
     ...overrides,
   };
 }
 
+function statusText(reply: CapturedOptions | undefined): string {
+  return collectComponentText(reply?.components ?? []).join("\n");
+}
+
 describe("/privacy status", () => {
-  it("replies with an ephemeral status message when no ConsentService is wired", async () => {
+  it("replies with an ephemeral V2 status message when no ConsentService is wired", async () => {
     const interaction = makeInteraction({ options: { getSubcommand: () => "status" } });
     await privacyCommand.execute({ interaction: interaction as never, commandName: "privacy" });
     expect(interaction.__replies).toHaveLength(1);
+    expect(interaction.__followUps).toHaveLength(0);
     const reply = interaction.__replies[0];
-    expect(reply?.ephemeral).toBe(true);
-    expect(reply?.content).toContain("Privacy status");
-    expect(reply?.content).toContain("保存カテゴリ");
-    expect(reply?.content).toContain("consent-gated");
-    expect(reply?.content).toContain("operational");
-    expect(reply?.content).toContain("ephemeral");
+    expect(reply?.flags).toBe(V2_FLAGS);
+    const text = statusText(reply);
+    expect(text).toContain("Privacy status");
+    expect(text).toContain("利用不可");
+    expect(text).toContain("scope states unknown");
+    // An unavailable service must not render scopes as not-granted.
+    expect(text).not.toContain("未付与");
+    // Consumer inventory stays grouped by the existing buckets.
+    expect(text).toContain("consent-gated");
+    expect(text).toContain("operational");
+    expect(text).toContain("ephemeral");
+    expect(text).toContain("Timekeeper attendance history");
+    expect(text).toContain("Member join/leave audit");
   });
 
   it("renders active / revoked / notGranted scopes when a service is supplied", async () => {
@@ -99,8 +123,48 @@ describe("/privacy status", () => {
       { interaction: interaction as never, commandName: "privacy" },
       { consentService: service },
     );
-    const content = interaction.__replies[0]?.content ?? "";
-    expect(content).toContain("`profile`");
+    const text = statusText(interaction.__replies[0]);
+    expect(text).toContain("`profile`");
+    expect(text).toContain("同意済み");
+    expect(text).toContain("未付与");
+    expect(text).not.toContain("利用不可");
+  });
+
+  it("renders revoked scopes under 取消済み", async () => {
+    const service = createConsentService({
+      repo: {
+        load: async () => [],
+        save: async () => undefined,
+        upsert: async () => undefined,
+        remove: async () => false,
+        clearSubject: async () => undefined,
+      },
+      policyVersion: "v0.2.0",
+      emojiToScope: new Map(),
+    });
+    await service.grant({
+      subjectId: "user-1",
+      scope: "message-history",
+      source: {
+        channelId: "channel-1",
+        emoji: "x",
+        guildId: "guild-1",
+        messageId: "message-1",
+      },
+    });
+    await service.revoke("user-1", "message-history");
+    const interaction = makeInteraction({ options: { getSubcommand: () => "status" } });
+    type ExecuteWithDeps = (
+      ctx: { interaction: unknown; commandName: string },
+      deps: { consentService?: typeof service },
+    ) => Promise<unknown>;
+    await (privacyCommand.execute as unknown as ExecuteWithDeps)(
+      { interaction: interaction as never, commandName: "privacy" },
+      { consentService: service },
+    );
+    const text = statusText(interaction.__replies[0]);
+    expect(text).toContain("取消済み");
+    expect(text).toContain("`message-history`");
   });
 });
 

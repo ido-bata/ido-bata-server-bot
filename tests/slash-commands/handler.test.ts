@@ -7,6 +7,7 @@ import {
 } from "../../src/features/slash-commands/deploy.js";
 import { createSlashCommandHandler } from "../../src/features/slash-commands/handler.js";
 import { createSlashCommandRegistry } from "../../src/features/slash-commands/registry.js";
+import { collectComponentText } from "../lib/component-text.js";
 
 describe("slash command registry", () => {
   it("exposes the seed ping and help commands", () => {
@@ -124,7 +125,11 @@ describe("slash command handler", () => {
   });
 
   it("lists guild-scoped commands in /help via guild.commands.fetch()", async () => {
-    const reply = vi.fn(async () => undefined);
+    const replies: { flags?: number; components?: unknown[] }[] = [];
+    const reply = vi.fn(async (opts: { flags?: number; components?: unknown[] }) => {
+      replies.push(opts);
+      return undefined;
+    });
     const fetch = vi.fn(
       async () =>
         new Map([
@@ -144,16 +149,60 @@ describe("slash command handler", () => {
     });
 
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(reply).toHaveBeenCalledWith({
-      content:
-        "- `/help` — Lists the slash commands available in this guild.\n" +
-        "- `/ping` — Returns Pong with the WS latency.",
-      ephemeral: true,
+    expect(replies).toHaveLength(1);
+    expect(replies[0]?.flags).toBe(32768 | 64);
+    const text = collectComponentText(replies[0]?.components ?? []).join("\n");
+    expect(text).toContain("- `/help` — Lists the slash commands available in this guild.");
+    expect(text).toContain("- `/ping` — Returns Pong with the WS latency.");
+    expect(text).toContain("その他");
+  });
+
+  it("groups guild commands into category collapsibles in /help", async () => {
+    const replies: { flags?: number; components?: unknown[] }[] = [];
+    const reply = vi.fn(async (opts: { flags?: number; components?: unknown[] }) => {
+      replies.push(opts);
+      return undefined;
     });
+    const fetch = vi.fn(
+      async () =>
+        new Map([
+          ["1", { name: "calendar", description: "List events." }],
+          ["2", { name: "help", description: "Help." }],
+          ["3", { name: "ping", description: "Pong." }],
+          ["4", { name: "role", description: "Assign roles." }],
+          ["5", { name: "timekeeper", description: "Study timer." }],
+        ]),
+    );
+    const handler = createSlashCommandHandler();
+    await handler.handleInteraction({
+      isChatInputCommand: () => true,
+      isRepliable: () => true,
+      commandName: "help",
+      reply,
+      user: { id: "user-1" },
+      client: { ws: { ping: 5 } },
+      guild: { commands: { fetch } },
+    });
+
+    expect(replies).toHaveLength(1);
+    const text = collectComponentText(replies[0]?.components ?? []).join("\n");
+    // Category labels appear as collapsible item labels.
+    expect(text).toContain("学習・作業");
+    expect(text).toContain("サーバー参加");
+    expect(text).toContain("予定");
+    expect(text).toContain("その他");
+    expect(text).toContain("- `/timekeeper` — Study timer.");
+    expect(text).toContain("- `/role` — Assign roles.");
+    expect(text).toContain("- `/calendar` — List events.");
+    expect(text).toContain("- `/ping` — Pong.");
   });
 
   it("falls back to an empty list when /help is invoked outside a guild", async () => {
-    const reply = vi.fn(async () => undefined);
+    const replies: { flags?: number; components?: unknown[] }[] = [];
+    const reply = vi.fn(async (opts: { flags?: number; components?: unknown[] }) => {
+      replies.push(opts);
+      return undefined;
+    });
     const handler = createSlashCommandHandler();
     await handler.handleInteraction({
       isChatInputCommand: () => true,
@@ -165,10 +214,9 @@ describe("slash command handler", () => {
       guild: null,
     });
 
-    expect(reply).toHaveBeenCalledWith({
-      content: "No slash commands are registered yet.",
-      ephemeral: true,
-    });
+    expect(replies).toHaveLength(1);
+    const text = collectComponentText(replies[0]?.components ?? []).join("\n");
+    expect(text).toContain("No slash commands are registered yet.");
   });
 });
 

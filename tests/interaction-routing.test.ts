@@ -270,7 +270,11 @@ describe("interaction routing across all registered handlers", () => {
 
       expect(contents).toHaveLength(1);
 
-      const content = contents[0]?.options.content as string;
+      // V1 replies carry `content`; Components V2 replies carry text
+      // inside `components`, so fall back to their serialized form.
+      const content =
+        (contents[0]?.options.content as string | undefined) ??
+        JSON.stringify(contents[0]?.options.components ?? "");
       expect(content).not.toContain("unknown command");
       if (expectedContent instanceof RegExp) {
         expect(content).toMatch(expectedContent);
