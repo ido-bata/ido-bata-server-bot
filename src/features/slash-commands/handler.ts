@@ -1,8 +1,8 @@
 import type { Client } from "discord.js";
 import { Events } from "discord.js";
 
-import type { AnonCommandDeps } from "./commands/anon.js";
-import { handlePrivacyButton, type PrivacyCommandDeps } from "./commands/privacy.js";
+import type { AnonCommandDeps } from "./anon.js";
+import { handlePrivacyButton, type PrivacyCommandDeps } from "./privacy.js";
 import { createSlashCommandRegistry, type SlashCommandRegistry } from "./registry.js";
 import type { SlashCommandDefinition } from "./types.js";
 

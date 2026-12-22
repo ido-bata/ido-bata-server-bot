@@ -1,4 +1,4 @@
-import type { EncryptedSnapshot } from "./snapshot.js";
+import type { EncryptedSnapshot } from "./capture.js";
 
 export type SnapshotUploader = {
   readonly name: string;

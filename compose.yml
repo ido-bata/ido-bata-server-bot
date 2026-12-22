@@ -33,8 +33,8 @@ services:
       # Persist the timekeeper attendance file across container restarts
       # (data/ is gitignored — see .gitignore).
       - bot-data:/app/data
-      # tmp-audio is baked into the runtime image by the Containerfile
-      # (`COPY tmp-audio ./tmp-audio`). For local iteration, mount your
+      # timekeeper-audio is baked into the runtime image by the Containerfile
+      # (`COPY timekeeper-audio ./timekeeper-audio`). For local iteration, mount your
       # host copy via a dedicated `compose.override.yml` instead of
       # overriding the image copy in the production compose file.
     healthcheck:

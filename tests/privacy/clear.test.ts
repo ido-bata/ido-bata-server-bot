@@ -10,8 +10,8 @@ import * as poll from "../../src/features/privacy/consumers/poll.js";
 import * as reminder from "../../src/features/privacy/consumers/reminder.js";
 import * as timekeeper from "../../src/features/privacy/consumers/timekeeper.js";
 import { digestSubjectId, readDeletionLedger } from "../../src/lib/storage/deletions.js";
+import { createLocalFileStorage } from "../../src/lib/storage/drivers/local.js";
 import { setStorageDriver } from "../../src/lib/storage/index.js";
-import { createLocalFileStorage } from "../../src/lib/storage/local.js";
 
 function makeTempDir(): { dir: string; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), "privacy-clear-"));

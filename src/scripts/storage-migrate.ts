@@ -37,15 +37,15 @@ import {
   mergeDeletionLedgers,
   readDeletionLedgerState,
 } from "../lib/storage/deletions.js";
+import { createLocalFileStorage } from "../lib/storage/drivers/local.js";
+import { createU3Storage } from "../lib/storage/drivers/u3.js";
 import {
   applyDeletionLedger,
   applyErasuresToValue,
   collectSubjectIds,
 } from "../lib/storage/erasure.js";
 import { createStorageDriver } from "../lib/storage/index.js";
-import { createLocalFileStorage } from "../lib/storage/local.js";
 import type { StorageDriver } from "../lib/storage/types.js";
-import { createU3Storage } from "../lib/storage/u3.js";
 
 const MANIFEST_NAME = "manifest.json";
 const MANIFEST_SCHEMA_VERSION = 1;

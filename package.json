@@ -13,15 +13,15 @@
     "knip": "knip",
     "lint": "eslint .",
     "prebuild": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
-    "smoke:stage": "tsx src/scripts/stage-audio-smoke.ts",
+    "smoke:stage": "tsx src/scripts/audio-smoke.ts",
     "deploy:commands": "tsx src/scripts/deploy-commands.ts",
     "restore:state": "tsx src/scripts/restore-snapshot.ts",
     "storage:migrate": "tsx src/scripts/storage-migrate.ts",
-    "anon:audit:delete": "tsx src/scripts/anon-audit-delete.ts",
+    "anon:audit:delete": "tsx src/scripts/anon-audit/delete.ts",
     "start": "tsx src/index.ts",
     "test": "vitest run",
     "type-check": "tsc --project tsconfig.json --noEmit",
-    "anon:audit:lookup": "tsx src/scripts/anon-audit-lookup.ts"
+    "anon:audit:lookup": "tsx src/scripts/anon-audit/lookup.ts"
   },
   "keywords": [],
   "author": "",
@@ -59,6 +59,7 @@
     "zod": "^4.6.7"
   },
   "overrides": {
-    "undici": "^6.29.1"
+    "undici": "^6.29.1",
+    "ws": "^8.23.4"
   }
 }

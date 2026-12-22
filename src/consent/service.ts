@@ -1,5 +1,5 @@
 import { type ConsentLogger, createConsentLogger } from "./logger.js";
-import type { ConsentRepository } from "./repository.js";
+import type { ConsentRepo } from "./repo.js";
 import type { ConsentScope } from "./scopes.js";
 import type {
   ClearReport,
@@ -33,11 +33,11 @@ export type ReactionFetcher = {
 };
 
 /**
- * Inputs for `createConsentService`. The repository is mandatory; pass a
+ * Inputs for `createConsentService`. The repo is mandatory; pass a
  * stub that throws to exercise the fail-closed path in tests.
  */
 export type ConsentServiceOptions = {
-  repository: ConsentRepository;
+  repo: ConsentRepo;
   /** Discord reaction fetcher. Required if you intend to call `reconcile`. */
   fetcher?: ReactionFetcher;
   logger?: ConsentLogger;
@@ -96,7 +96,7 @@ function isActive(record: ConsentRecord): boolean {
 }
 
 export function createConsentService(options: ConsentServiceOptions): ConsentService {
-  const repository = options.repository;
+  const repo = options.repo;
   const fetcher = options.fetcher ?? null;
   const logger = (options.logger ?? createConsentLogger({ enabled: false })).child({
     module: "consent-service",
@@ -110,7 +110,7 @@ export function createConsentService(options: ConsentServiceOptions): ConsentSer
 
   // In-memory snapshot cache. `authorize()` is on the hot path (every
   // privacy-gated consumer hits it) and the previous implementation did a
-  // full `repository.load()` (readFileSync + Zod parse of the entire
+  // full `repo.load()` (readFileSync + Zod parse of the entire
   // record set) on every call. We invalidate the cache whenever any
   // mutation function runs so the snapshot stays consistent.
   let cache: ConsentRecord[] | null = null;
@@ -121,7 +121,7 @@ export function createConsentService(options: ConsentServiceOptions): ConsentSer
 
   async function loadAll(): Promise<ConsentRecord[]> {
     if (cache === null) {
-      cache = await repository.load();
+      cache = await repo.load();
     }
     return cache;
   }
@@ -141,7 +141,7 @@ export function createConsentService(options: ConsentServiceOptions): ConsentSer
     try {
       records = await loadAll();
     } catch (error) {
-      logger.error("authorize: repository load failed", { error: stringifyError(error) });
+      logger.error("authorize: repo load failed", { error: stringifyError(error) });
       return { ok: false, reason: "service-unavailable" };
     }
 
@@ -173,9 +173,9 @@ export function createConsentService(options: ConsentServiceOptions): ConsentSer
       source: input.source,
     };
     try {
-      await repository.upsert(record);
+      await repo.upsert(record);
     } catch (error) {
-      logger.error("grant: repository upsert failed", { error: stringifyError(error) });
+      logger.error("grant: repo upsert failed", { error: stringifyError(error) });
       throw error;
     }
     invalidate();
@@ -190,15 +190,15 @@ export function createConsentService(options: ConsentServiceOptions): ConsentSer
   }
 
   async function revoke(subjectId: string, scope: ConsentScope): Promise<void> {
-    // Let `repository.remove()` be the single source of truth: it reports
+    // Let `repo.remove()` be the single source of truth: it reports
     // whether the row was present so we do not emit a phantom `revoke`
     // event for an already-revoked scope (the previous pre-load had a
     // TOCTOU race that allowed two concurrent revokes to double-emit).
     let removed: boolean;
     try {
-      removed = await repository.remove(subjectId, scope);
+      removed = await repo.remove(subjectId, scope);
     } catch (error) {
-      logger.error("revoke: repository remove failed", { error: stringifyError(error) });
+      logger.error("revoke: repo remove failed", { error: stringifyError(error) });
       throw error;
     }
     if (!removed) {
@@ -219,7 +219,7 @@ export function createConsentService(options: ConsentServiceOptions): ConsentSer
     try {
       records = await loadAll();
     } catch (error) {
-      logger.error("clear: repository load failed", { error: stringifyError(error) });
+      logger.error("clear: repo load failed", { error: stringifyError(error) });
       throw error;
     }
     const subjectsRecords = records.filter(
@@ -242,7 +242,7 @@ export function createConsentService(options: ConsentServiceOptions): ConsentSer
       }
       if (ok) {
         try {
-          await repository.remove(subjectId, record.scope);
+          await repo.remove(subjectId, record.scope);
         } catch (caught) {
           ok = false;
           error = stringifyError(caught);
@@ -299,7 +299,7 @@ export function createConsentService(options: ConsentServiceOptions): ConsentSer
     try {
       snapshot = await loadAll();
     } catch (error) {
-      logger.error("reconcile: repository load failed", {
+      logger.error("reconcile: repo load failed", {
         error: stringifyError(error),
       });
       for (const target of targets) {
@@ -428,9 +428,9 @@ export function createConsentService(options: ConsentServiceOptions): ConsentSer
         ];
 
         try {
-          await repository.save(nextSnapshot);
+          await repo.save(nextSnapshot);
         } catch (error) {
-          logger.error("reconcile: repository save failed", {
+          logger.error("reconcile: repo save failed", {
             error: stringifyError(error),
             guildId: target.guildId,
             emoji: target.emoji,

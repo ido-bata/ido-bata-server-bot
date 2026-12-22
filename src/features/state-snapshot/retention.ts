@@ -1,5 +1,5 @@
 import type { StorageDriver } from "../../lib/storage/types.js";
-import type { SnapshotMetadata } from "./snapshot.js";
+import type { SnapshotMetadata } from "./capture.js";
 
 export type RetentionPolicy = {
   dailyRetention: number;

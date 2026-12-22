@@ -35,9 +35,9 @@ import {
   type AnonAuditAttemptPlaintext,
   type AnonAuditPostedPlaintext,
   newAnonAttemptId,
-} from "./audit-crypto.js";
-import type { AnonAuditSink } from "./audit-store.js";
-import { createAnonAuditSink } from "./audit-store.js";
+} from "./audit/crypto.js";
+import type { AnonAuditSink } from "./audit/store.js";
+import { createAnonAuditSink } from "./audit/store.js";
 import type { AnonymousChatConfig } from "./config.js";
 import { safeErrorFields } from "./errors.js";
 import type { AnonChannelLike, AnonGuildLike, AnonMemberLike } from "./permissions.js";

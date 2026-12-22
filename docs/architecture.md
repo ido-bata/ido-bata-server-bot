@@ -10,7 +10,7 @@ The bot runtime is Node via `tsx`, **not** Bun. This is intentional — Discord 
 
 ```text
 src/index.ts
-├── createDiscordClient(...)            # src/bot/create-discord-client.ts
+├── createDiscordClient(...)            # src/discord-client.ts
 ├── readConfig(process.env)             # src/config.ts
 ├── registerReactionRoleHandlers(...)   # src/features/reaction-roles/handler.ts
 ├── registerTimekeeper(...)             # src/features/timekeeper/service.ts
@@ -21,7 +21,7 @@ src/index.ts
 
 - `src/index.ts` — composition root
 - `src/config.ts` — Zod-validated env → `BotConfig`
-- `src/bot/create-discord-client.ts` — constructs `Client` with intents (`Guilds`, `GuildMessages`, `GuildMessageReactions`, `GuildVoiceStates`; adds `MessageContent` only when enabled; adds `GuildMembers` only when enabled — required for the member-audit feature to receive `GuildMemberAdd` / `GuildMemberRemove`; adds `GuildPresences` only when explicitly enabled via env — required for the spotify and game-activity features to receive `PresenceUpdate`)
+- `src/discord-client.ts` — constructs `Client` with intents (`Guilds`, `GuildMessages`, `GuildMessageReactions`, `GuildVoiceStates`; adds `MessageContent` only when enabled; adds `GuildMembers` only when enabled — required for the member-audit feature to receive `GuildMemberAdd` / `GuildMemberRemove`; adds `GuildPresences` only when explicitly enabled via env — required for the spotify and game-activity features to receive `PresenceUpdate`)
 - `src/features/game-activity/` — Discord Rich Presence → "X 人 playing <game>" summary
   - `config.ts` — whitelist of game names (case-insensitive), target channel id, 5-minute stale window, 60-second refresh cadence
   - `tracker.ts` — `GameActivityTracker` keeps the last observation per user; `evict()` drops anything older than the stale threshold; `snapshot()` returns a deterministic per-game aggregation sorted by player count then name
@@ -45,8 +45,8 @@ src/index.ts
   - `state.ts` — `NowPlayingStore` keeps per-listener `{track, embedMessageId, lastUpdatedAt}` and prunes stale entries on demand
   - `handler.ts` — `createSpotifyNowPlayingHandler(deps)` factory; DI seams (`sendEmbed` / `editEmbed` / `deleteEmbed` / `now`) so the lifecycle is unit-testable without Discord
   - `service.ts` — `registerSpotifyNowPlaying(client, config)` wires `Events.PresenceUpdate` + a 60 s `setInterval` prune; logs and no-ops if the feature is not configured
-- `src/scripts/stage-audio-smoke.ts` — joins the configured voice channel, plays the first timeline clip, then exits
-- `src/scripts/stage-audio-smoke.ts` — joins the configured voice channel, plays the first timeline clip, then exits
+- `src/scripts/audio-smoke.ts` — joins the configured voice channel, plays the first timeline clip, then exits
+- `src/scripts/audio-smoke.ts` — joins the configured voice channel, plays the first timeline clip, then exits
 - `tests/` — vitest specs that mirror `src/` layout (`config.test.ts`, `timekeeper-timeline.test.ts`, `timekeeper-engagement.test.ts`, etc.)
 
 ## Persistence layer (`src/lib/storage/`)
@@ -91,7 +91,7 @@ cache, hot-reload configuration.
 
 Key layout is flat and identical in every backend — `data/consent.json`
 locally, `consent.json` in the bucket — so a migration is a straight copy
-(`bun run storage:migrate`, see `docs/operations/altare-migration.md`).
+(`bun run storage:migrate`, see `docs/altare-migration.md`).
 
 ### Instance lease
 
@@ -142,7 +142,7 @@ The CI workflow builds the `runtime` image on every PR that touches `Containerfi
 
 ## Timekeeper timeline model
 
-`buildTimekeeperTimeline()` in `src/features/timekeeper/timeline.ts` constructs exactly 12 events for the default 5-phase config. Each event has a numeric `order` (1–12) that maps to a WAV filename in `tmp-audio/`:
+`buildTimekeeperTimeline()` in `src/features/timekeeper/timeline.ts` constructs exactly 12 events for the default 5-phase config. Each event has a numeric `order` (1–12) that maps to a WAV filename in `timekeeper-audio/`:
 
 - `NNN_<name>.wav` where `NNN` is the zero-padded `order`
 - Files are listed via `readdirSync` and matched by the leading 3-digit prefix
@@ -195,7 +195,7 @@ Read model that backs the TUI dashboard. Frozen snapshot shape: `{ app, discord,
 
 ### `src/tui/` — runtime dashboard
 
-Ink 7 + React 19.2 dashboard with 7 panels (header, discord, features, consent, timekeeper, runtime, events). Render gate (`mountTui`) honors `BOT_TUI=auto|on|off`; `auto` follows TTY detection (`stdout.isTTY && stdin.isTTY && TERM !== "dumb" && !CI`). When TUI is off, the structured logger continues to write JSON Lines via pino — no Ink render is invoked. Ctrl+C is forwarded to `useApp().exit()`; the actual SIGINT/SIGTERM teardown stays in `src/features/shutdown/handler.ts`. No interactive keybinds (monitoring only). `useSyncExternalStore` for store changes; 1 Hz `useReducer` tick for uptime and RSS.
+Ink 7 + React 19.2 dashboard with 7 panels (header, discord, features, consent, timekeeper, runtime, events). Render gate (`mountTui`) honors `BOT_TUI=auto|on|off`; `auto` follows TTY detection (`stdout.isTTY && stdin.isTTY && TERM !== "dumb" && !CI`). When TUI is off, the structured logger continues to write JSON Lines via pino — no Ink render is invoked. Ctrl+C is forwarded to `useApp().exit()`; the actual SIGINT/SIGTERM teardown stays in `src/features/shutdown.ts`. No interactive keybinds (monitoring only). `useSyncExternalStore` for store changes; 1 Hz `useReducer` tick for uptime and RSS.
 
 ### `src/features/privacy/` — privacy surface
 

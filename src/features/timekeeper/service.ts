@@ -218,7 +218,7 @@ function awaitInterruptibleDelay(ms: number): Promise<void> {
 }
 
 /** Test-only: reset all module-level state. Not exported from index.ts. */
-export function __resetTimekeeperRuntimeState(): void {
+export function resetTimekeeperRuntimeState(): void {
   activeSession = null;
   activeTimeline = [];
   activeClock = null;

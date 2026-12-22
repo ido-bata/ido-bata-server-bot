@@ -1,9 +1,9 @@
 import { childFor, getRootLogger } from "../../lib/logger/index.js";
 import { getStorageDriver } from "../../lib/storage/index.js";
 import type { StorageDriver } from "../../lib/storage/types.js";
-import { isStale, loadCache, mergeSourceEvents, saveCache } from "./cache.js";
 import { findSource, type IcalCalendarConfig, readConfig } from "./config.js";
-import { type CalendarFetcher, createCalendarFetcher } from "./fetcher.js";
+import { isStale, loadCache, mergeSourceEvents, saveCache } from "./feed/cache.js";
+import { type CalendarFetcher, createCalendarFetcher } from "./feed/fetcher.js";
 import { filterUpcoming, listEventsMessage, showEventMessage, sortByStart } from "./format.js";
 import type { Logger } from "./logger.js";
 import type { CalendarCache, CalendarEvent } from "./types.js";

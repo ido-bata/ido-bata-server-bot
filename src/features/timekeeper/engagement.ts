@@ -338,7 +338,7 @@ export function attachPersistenceAuthorization(
 }
 
 /** Test-only: clear the module-level state introduced for v0.2.0 gating. */
-export function __resetTimekeeperPersistenceState(): void {
+export function resetTimekeeperPersistenceState(): void {
   revokedUsers.clear();
   currentAuthorization = null;
 }
