@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createJsonConsentRepository } from "../../src/consent/repository-json.js";
+import { createJsonConsentRepo } from "../../src/consent/repo-json.js";
 import { createConsentService } from "../../src/consent/service.js";
 import type { ReactionTarget } from "../../src/consent/types.js";
 
@@ -41,12 +41,12 @@ describe("consent reconciliation", () => {
   });
 
   it("applies grants for every user returned by the fetcher", async () => {
-    const repository = createJsonConsentRepository({ filePath });
+    const repo = createJsonConsentRepo({ filePath });
     const fetcher = {
       fetchMessageReactions: vi.fn(async () => new Set(["user-1", "user-2"])),
     };
     const service = createConsentService({
-      repository,
+      repo,
       fetcher,
       policyVersion: "v0.2.0",
       emojiToScope: new Map([["✅", "profile"]]),
@@ -63,9 +63,9 @@ describe("consent reconciliation", () => {
   });
 
   it("applies revokes for users no longer in the reaction set", async () => {
-    const repository = createJsonConsentRepository({ filePath });
+    const repo = createJsonConsentRepo({ filePath });
     const service = createConsentService({
-      repository,
+      repo,
       policyVersion: "v0.2.0",
       emojiToScope: new Map([["✅", "profile"]]),
     });
@@ -85,7 +85,7 @@ describe("consent reconciliation", () => {
       fetchMessageReactions: vi.fn(async () => new Set(["user-1", "user-2"])),
     };
     const reconcileService = createConsentService({
-      repository,
+      repo,
       fetcher,
       policyVersion: "v0.2.0",
       emojiToScope: new Map([["✅", "profile"]]),
@@ -100,14 +100,14 @@ describe("consent reconciliation", () => {
   });
 
   it("does not auto-grant when the fetcher throws — pushes to failures[]", async () => {
-    const repository = createJsonConsentRepository({ filePath });
+    const repo = createJsonConsentRepo({ filePath });
     const fetcher = {
       fetchMessageReactions: vi.fn(async () => {
         throw new Error("discord api 500");
       }),
     };
     const service = createConsentService({
-      repository,
+      repo,
       fetcher,
       policyVersion: "v0.2.0",
       emojiToScope: new Map([["✅", "profile"]]),
@@ -121,12 +121,12 @@ describe("consent reconciliation", () => {
   });
 
   it("returns an empty report when given no targets", async () => {
-    const repository = createJsonConsentRepository({ filePath });
+    const repo = createJsonConsentRepo({ filePath });
     const fetcher = {
       fetchMessageReactions: vi.fn(async () => new Set(["user-1"])),
     };
     const service = createConsentService({
-      repository,
+      repo,
       fetcher,
       policyVersion: "v0.2.0",
       emojiToScope: new Map([["✅", "profile"]]),
@@ -137,12 +137,12 @@ describe("consent reconciliation", () => {
   });
 
   it("skips targets whose emoji is not in emojiToScope", async () => {
-    const repository = createJsonConsentRepository({ filePath });
+    const repo = createJsonConsentRepo({ filePath });
     const fetcher = {
       fetchMessageReactions: vi.fn(async () => new Set(["user-1"])),
     };
     const service = createConsentService({
-      repository,
+      repo,
       fetcher,
       policyVersion: "v0.2.0",
       emojiToScope: new Map([["📌", "activity-history"]]),
@@ -153,12 +153,12 @@ describe("consent reconciliation", () => {
   });
 
   it("returns the standard report shape", async () => {
-    const repository = createJsonConsentRepository({ filePath });
+    const repo = createJsonConsentRepo({ filePath });
     const fetcher = {
       fetchMessageReactions: vi.fn(async () => new Set<string>()),
     };
     const service = createConsentService({
-      repository,
+      repo,
       fetcher,
       policyVersion: "v0.2.0",
       emojiToScope: new Map([["✅", "profile"]]),

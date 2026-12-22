@@ -9,7 +9,7 @@
  * The ledger stores HMAC digests, so the restore matches a restored
  * subject by digesting its id with the same key. Without the key the
  * ledger cannot be applied; the caller must then refuse to restore old
- * backups (see `docs/operations/altare-migration.md`).
+ * backups (see `docs/altare-migration.md`).
  */
 
 import { digestSubjectId, readDeletionLedgerState } from "./deletions.js";

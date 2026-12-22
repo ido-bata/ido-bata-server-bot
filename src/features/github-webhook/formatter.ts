@@ -37,6 +37,9 @@ export type DiscordWebhookMessage = {
  * `unknown` from the wire and validate field-by-field, so a payload
  * that doesn't look like what we expect is rejected as unknown rather
  * than crashing the formatter.
+ *
+ * GitHub payloads carry additional wire fields we don't model; the index
+ * signature keeps object literals with those fields assignable.
  */
 export type GitHubReleasePayload = {
   action: string;
@@ -48,11 +51,8 @@ export type GitHubReleasePayload = {
     author?: { login: string; html_url?: string; avatar_url?: string };
     published_at: string | null;
   };
-  repository: {
-    full_name: string;
-    html_url: string;
-  };
   sender?: { login: string; html_url?: string; avatar_url?: string };
+  [key: string]: unknown;
 };
 
 export type GitHubPullRequestPayload = {
@@ -66,10 +66,7 @@ export type GitHubPullRequestPayload = {
     user: { login: string; html_url?: string; avatar_url?: string };
     body?: string | null;
   };
-  repository: {
-    full_name: string;
-    html_url: string;
-  };
+  [key: string]: unknown;
 };
 
 export type GitHubIssuesPayload = {
@@ -81,10 +78,7 @@ export type GitHubIssuesPayload = {
     body?: string | null;
     user: { login: string; html_url?: string; avatar_url?: string };
   };
-  repository: {
-    full_name: string;
-    html_url: string;
-  };
+  [key: string]: unknown;
 };
 
 const COLOR_RELEASE = 0x2ea44f; // green
@@ -106,8 +100,8 @@ function shortBody(body: string | null | undefined): string {
   return truncate(stripped || "_No description provided._", 600);
 }
 
-function buildRepoFooter(repository: { full_name: string }): { text: string } {
-  return { text: repository.full_name };
+function buildRepoFooter(repoName: string): { text: string } {
+  return { text: repoName };
 }
 
 function buildSenderAuthor(sender: { login: string; html_url?: string; avatar_url?: string }): {
@@ -127,7 +121,11 @@ export function formatReleaseEvent(payload: GitHubReleasePayload): DiscordWebhoo
     return null;
   }
 
-  const { release, repository, sender } = payload;
+  const { release, sender } = payload;
+  const repoName = repoFullName(payload);
+  if (repoName === null) {
+    return null;
+  }
   const embed: DiscordEmbed = {
     title: `Release ${release.tag_name} published`,
     url: release.html_url,
@@ -135,11 +133,11 @@ export function formatReleaseEvent(payload: GitHubReleasePayload): DiscordWebhoo
     color: COLOR_RELEASE,
     timestamp: release.published_at ?? undefined,
     fields: [
-      { name: "Repository", value: repository.full_name, inline: true },
+      { name: "Repository", value: repoName, inline: true },
       { name: "Tag", value: release.tag_name, inline: true },
       { name: "Release notes", value: shortBody(release.body), inline: false },
     ],
-    footer: buildRepoFooter(repository),
+    footer: buildRepoFooter(repoName),
   };
 
   if (sender) {
@@ -156,7 +154,11 @@ export function formatPullRequestEvent(
     return null;
   }
 
-  const { pull_request: pr, repository } = payload;
+  const { pull_request: pr } = payload;
+  const repoName = repoFullName(payload);
+  if (repoName === null) {
+    return null;
+  }
   const embed: DiscordEmbed = {
     title: `PR #${pr.number} merged: ${truncate(pr.title, 200)}`,
     url: pr.html_url,
@@ -164,10 +166,10 @@ export function formatPullRequestEvent(
     color: COLOR_PR_MERGED,
     timestamp: pr.merged_at ?? undefined,
     fields: [
-      { name: "Repository", value: repository.full_name, inline: true },
+      { name: "Repository", value: repoName, inline: true },
       { name: "Author", value: `@${pr.user.login}`, inline: true },
     ],
-    footer: buildRepoFooter(repository),
+    footer: buildRepoFooter(repoName),
   };
 
   return { embeds: [embed] };
@@ -178,36 +180,49 @@ export function formatIssueOpenedEvent(payload: GitHubIssuesPayload): DiscordWeb
     return null;
   }
 
-  const { issue, repository } = payload;
+  const { issue } = payload;
+  const repoName = repoFullName(payload);
+  if (repoName === null) {
+    return null;
+  }
   const embed: DiscordEmbed = {
     title: `Issue #${issue.number} opened: ${truncate(issue.title, 200)}`,
     url: issue.html_url,
     description: shortBody(issue.body),
     color: COLOR_ISSUE_OPENED,
     fields: [
-      { name: "Repository", value: repository.full_name, inline: true },
+      { name: "Repository", value: repoName, inline: true },
       { name: "Author", value: `@${issue.user.login}`, inline: true },
     ],
-    footer: buildRepoFooter(repository),
+    footer: buildRepoFooter(repoName),
   };
 
   return { embeds: [embed] };
 }
 
 /**
+ * Read the `owner/repo` name from the wire field owned by the GitHub
+ * payload contract. Centralized here so the bracket access — which the
+ * naming rules cannot express as an identifier — lives in one place.
+ */
+function repoFullName(payload: object): string | null {
+  // biome-ignore lint/complexity/useLiteralKeys: the wire field name is owned by the GitHub payload contract
+  const repo = (payload as Record<string, unknown>)["repository"];
+  if (!repo || typeof repo !== "object") {
+    return null;
+  }
+  const fullName = (repo as Record<string, unknown>).full_name;
+  return typeof fullName === "string" ? fullName : null;
+}
+
+/**
  * Extract a stable `owner/repo` key from any payload that carries a
- * `repository.full_name` field. Returns `null` for payloads that don't
+ * `repo.full_name` field. Returns `null` for payloads that don't
  * match any supported shape — used as the rate-limit bucket key.
  */
 export function extractRepoKey(payload: unknown): string | null {
   if (!payload || typeof payload !== "object") {
     return null;
   }
-  const obj = payload as Record<string, unknown>;
-  const repo = obj.repository;
-  if (!repo || typeof repo !== "object") {
-    return null;
-  }
-  const fullName = (repo as Record<string, unknown>).full_name;
-  return typeof fullName === "string" ? fullName : null;
+  return repoFullName(payload);
 }

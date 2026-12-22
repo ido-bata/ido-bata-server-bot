@@ -6,7 +6,7 @@ import {
   type TimekeeperCommandsDependencies,
   type TimekeeperSubcommandName,
   timekeeperSubcommandHandlers,
-} from "./commands.js";
+} from "./subcommands.js";
 
 /**
  * Structural type covering everything the dispatcher needs from a Discord

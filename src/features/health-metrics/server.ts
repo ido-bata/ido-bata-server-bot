@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { childFor, getRootLogger } from "../../lib/logger/index.js";
-import type { MetricsRegistry } from "./metrics.js";
+import type { MetricsRegistry } from "./registry.js";
 
 const logger = childFor(getRootLogger(), "health-metrics");
 

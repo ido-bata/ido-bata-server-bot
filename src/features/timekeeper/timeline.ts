@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { type TimekeeperConfig, type TimekeeperPhase, timekeeperConfig } from "./config.js";
 
-const audioDir = join(process.cwd(), "tmp-audio");
+const audioDir = join(process.cwd(), "timekeeper-audio");
 
 export type TimekeeperEventKind =
   | "break-start"
@@ -170,10 +170,14 @@ function createTimelineEvent(
 }
 
 function listAudioFiles(): Map<number, string> {
-  const entries = readdirSync(audioDir)
-    .filter((entry) => /^\d{3}_/.test(entry))
+  const entries = readdirSync(audioDir, { recursive: true })
+    .map((entry) => String(entry).replaceAll("\\", "/"))
+    .filter((entry) => /^\d{3}_/.test(entry.split("/").at(-1) ?? entry) && entry.endsWith(".wav"))
     .sort((left, right) => left.localeCompare(right, "ja"))
-    .map((entry) => [Number.parseInt(entry.slice(0, 3), 10), join(audioDir, entry)] as const);
+    .map((entry) => {
+      const name = entry.split("/").at(-1) ?? entry;
+      return [Number.parseInt(name.slice(0, 3), 10), join(audioDir, entry)] as const;
+    });
 
   return new Map(entries);
 }

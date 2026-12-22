@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
-import { createJsonConsentRepository } from "../../src/consent/repository-json.js";
+import { createJsonConsentRepo } from "../../src/consent/repo-json.js";
 import { createConsentService } from "../../src/consent/service.js";
 import type { ConsentEvent } from "../../src/consent/types.js";
 
@@ -29,9 +29,9 @@ describe("consent service", () => {
   it("grants a scope and returns it via authorize", async () => {
     const { filePath, cleanup } = makeTempDir();
     try {
-      const repository = createJsonConsentRepository({ filePath });
+      const repo = createJsonConsentRepo({ filePath });
       const service = createConsentService({
-        repository,
+        repo,
         policyVersion: "v0.2.0",
         emojiToScope: new Map([["✅", "profile"]]),
       });
@@ -53,9 +53,9 @@ describe("consent service", () => {
   it("revokes an active grant and authorize returns no-grant", async () => {
     const { filePath, cleanup } = makeTempDir();
     try {
-      const repository = createJsonConsentRepository({ filePath });
+      const repo = createJsonConsentRepo({ filePath });
       const service = createConsentService({
-        repository,
+        repo,
         policyVersion: "v0.2.0",
         emojiToScope: new Map([["✅", "profile"]]),
       });
@@ -75,9 +75,9 @@ describe("consent service", () => {
   it("treats a second revoke as a no-op (idempotent)", async () => {
     const { filePath, cleanup } = makeTempDir();
     try {
-      const repository = createJsonConsentRepository({ filePath });
+      const repo = createJsonConsentRepo({ filePath });
       const service = createConsentService({
-        repository,
+        repo,
         policyVersion: "v0.2.0",
         emojiToScope: new Map([["✅", "profile"]]),
       });
@@ -96,8 +96,8 @@ describe("consent service", () => {
     }
   });
 
-  it("returns service-unavailable when authorize cannot load the repository", async () => {
-    const repository = {
+  it("returns service-unavailable when authorize cannot load the repo", async () => {
+    const repo = {
       load: async () => {
         throw new Error("disk full");
       },
@@ -107,7 +107,7 @@ describe("consent service", () => {
       clearSubject: async () => undefined,
     };
     const service = createConsentService({
-      repository,
+      repo,
       policyVersion: "v0.2.0",
       emojiToScope: new Map([["✅", "profile"]]),
     });
@@ -118,9 +118,9 @@ describe("consent service", () => {
   it("returns no-grant when authorize has no record for the subject", async () => {
     const { filePath, cleanup } = makeTempDir();
     try {
-      const repository = createJsonConsentRepository({ filePath });
+      const repo = createJsonConsentRepo({ filePath });
       const service = createConsentService({
-        repository,
+        repo,
         policyVersion: "v0.2.0",
         emojiToScope: new Map([["✅", "profile"]]),
       });
@@ -134,9 +134,9 @@ describe("consent service", () => {
   it("returns wrong-policy when the stored grant is for a stale version", async () => {
     const { filePath, cleanup } = makeTempDir();
     try {
-      const repository = createJsonConsentRepository({ filePath });
+      const repo = createJsonConsentRepo({ filePath });
       const serviceV0 = createConsentService({
-        repository,
+        repo,
         policyVersion: "v0.1.0",
         emojiToScope: new Map([["✅", "profile"]]),
       });
@@ -146,7 +146,7 @@ describe("consent service", () => {
         source: sourceFixture(),
       });
       const serviceV2 = createConsentService({
-        repository,
+        repo,
         policyVersion: "v0.2.0",
         emojiToScope: new Map([["✅", "profile"]]),
       });
@@ -160,9 +160,9 @@ describe("consent service", () => {
   it("treats each (subject, scope) pair independently", async () => {
     const { filePath, cleanup } = makeTempDir();
     try {
-      const repository = createJsonConsentRepository({ filePath });
+      const repo = createJsonConsentRepo({ filePath });
       const service = createConsentService({
-        repository,
+        repo,
         policyVersion: "v0.2.0",
         emojiToScope: new Map([
           ["✅", "profile"],
@@ -186,9 +186,9 @@ describe("consent service", () => {
   it("emits grant and revoke events to subscribers and ignores listener errors", async () => {
     const { filePath, cleanup } = makeTempDir();
     try {
-      const repository = createJsonConsentRepository({ filePath });
+      const repo = createJsonConsentRepo({ filePath });
       const service = createConsentService({
-        repository,
+        repo,
         policyVersion: "v0.2.0",
         emojiToScope: new Map([["✅", "profile"]]),
       });
@@ -213,9 +213,9 @@ describe("consent service", () => {
   it("list returns only the active records for the requested subject", async () => {
     const { filePath, cleanup } = makeTempDir();
     try {
-      const repository = createJsonConsentRepository({ filePath });
+      const repo = createJsonConsentRepo({ filePath });
       const service = createConsentService({
-        repository,
+        repo,
         policyVersion: "v0.2.0",
         emojiToScope: new Map([
           ["✅", "profile"],
@@ -249,9 +249,9 @@ describe("consent service", () => {
   it("clear emits a clear event when at least one scope succeeds", async () => {
     const { filePath, cleanup } = makeTempDir();
     try {
-      const repository = createJsonConsentRepository({ filePath });
+      const repo = createJsonConsentRepo({ filePath });
       const service = createConsentService({
-        repository,
+        repo,
         policyVersion: "v0.2.0",
         emojiToScope: new Map([
           ["✅", "profile"],

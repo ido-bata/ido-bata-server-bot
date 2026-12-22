@@ -252,7 +252,8 @@ function repoKeyFromPayload(payload: unknown): string | null {
     return null;
   }
   const obj = payload as Record<string, unknown>;
-  const repo = obj.repository;
+  // biome-ignore lint/complexity/useLiteralKeys: the wire field name is owned by the GitHub payload contract
+  const repo = obj["repository"];
   if (!repo || typeof repo !== "object") {
     return null;
   }

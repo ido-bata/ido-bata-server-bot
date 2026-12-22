@@ -1,7 +1,7 @@
-import { anonCommand } from "./commands/anon.js";
-import { helpCommand } from "./commands/help.js";
-import { pingCommand } from "./commands/ping.js";
-import { privacyCommand } from "./commands/privacy.js";
+import { anonCommand } from "./anon.js";
+import { helpCommand } from "./help.js";
+import { pingCommand } from "./ping.js";
+import { privacyCommand } from "./privacy.js";
 import type { SlashCommandDefinition, SlashCommandRegistry } from "./types.js";
 
 export type { SlashCommandRegistry } from "./types.js";

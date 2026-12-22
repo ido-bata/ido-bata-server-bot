@@ -27,10 +27,10 @@
 
 import { readFileSync } from "node:fs";
 
-import { createLocalFileStorage } from "./local.js";
+import { createLocalFileStorage } from "./drivers/local.js";
+import { createU3Storage } from "./drivers/u3.js";
+import { createValkeyStorage } from "./drivers/valkey.js";
 import type { StorageDriver } from "./types.js";
-import { createU3Storage } from "./u3.js";
-import { createValkeyStorage } from "./valkey.js";
 
 export type { StorageDriver } from "./types.js";
 

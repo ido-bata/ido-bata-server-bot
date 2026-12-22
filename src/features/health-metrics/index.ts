@@ -7,7 +7,7 @@ import {
   getTimekeeperSessionSnapshot,
 } from "../timekeeper/service.js";
 import { type HealthMetricsConfig, readHealthMetricsConfig } from "./config.js";
-import { MetricsRegistry } from "./metrics.js";
+import { MetricsRegistry } from "./registry.js";
 import { createHealthMetricsServer, type HealthMetricsServerHandle } from "./server.js";
 
 const logger = childFor(getRootLogger(), "health-metrics");

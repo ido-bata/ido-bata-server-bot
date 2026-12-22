@@ -23,7 +23,7 @@ Timekeeper voice changes additionally run `bun run smoke:stage` against the conf
 | Level        | When it's required                                                              | Tool used here                              |
 | ------------ | ------------------------------------------------------------------------------- | ------------------------------------------- |
 | Unit         | Any logic-only change (config parsing, timeline math, playback budgeting)       | Vitest (`tests/*.test.ts`)                  |
-| Smoke        | Changes touching startup wiring, DI seams, Discord client construction           | `bun run start` against `.env` with fake token to confirm config validation, plus a Vitest covering the construction path (`tests/create-discord-client.test.ts`) |
+| Smoke        | Changes touching startup wiring, DI seams, Discord client construction           | `bun run start` against `.env` with fake token to confirm config validation, plus a Vitest covering the construction path (`tests/discord-client.test.ts`) |
 | Integration  | Anything that talks to Discord (reactions, voice, message posting)              | Vitest with DI seams (`HandlerDependencies`) — fakes the Discord surface |
 | Contract     | Timekeeper timeline shape (12 events for the 5-phase default)                   | Vitest (`tests/timekeeper-timeline.test.ts`) covering event order, names, and WAV-prefix mapping |
 | System / E2E | Full voice + stage round-trip — manual `bun run smoke:stage` against real guild | Manual `bun run smoke:stage`                 |

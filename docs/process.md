@@ -33,9 +33,9 @@ This repo follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.htm
 | minor   | New feature, opt-in behavior, additive API                                                              | `type:feat` |
 | patch   | Bug fix, dependency patch, security fix, internal refactor                                              | `bug` / `deps` / `security` / `type:bug` / `type:refactor` / `type:chore` / `type:test` / `dependencies` |
 
-Labels feed [`.github/release-drafter.yml`](../../.github/release-drafter.yml) (driven by `.github/workflows/release-drafter.yml`) so the draft release notes are deterministic per PR.
+Labels feed [`.github/release-drafter.yml`](../.github/release-drafter.yml) (driven by `.github/workflows/release-drafter.yml`) so the draft release notes are deterministic per PR.
 
-The current source-of-truth version is the `version` field in [`package.json`](../../package.json). Changes to that field happen **only** in the release PR (`release-x-y-z` → `main`).
+The current source-of-truth version is the `version` field in [`package.json`](../package.json). Changes to that field happen **only** in the release PR (`release-x-y-z` → `main`).
 
 ## Branches
 

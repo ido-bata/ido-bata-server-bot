@@ -4,15 +4,15 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  __resetTimekeeperPersistenceState,
   attachPersistenceAuthorization,
   createSessionEngagement,
   isRevokedForTesting,
   type PersistenceAuthorization,
   persistSessionAttendance,
   recordAttendance,
+  resetTimekeeperPersistenceState,
 } from "../../src/features/timekeeper/engagement.js";
-import { createLocalFileStorage } from "../../src/lib/storage/local.js";
+import { createLocalFileStorage } from "../../src/lib/storage/drivers/local.js";
 import type { StorageDriver } from "../../src/lib/storage/types.js";
 
 function permitAuth(): PersistenceAuthorization {
@@ -40,12 +40,12 @@ describe("timekeeper consent gate", () => {
     driver = createLocalFileStorage({ root: join(dir, "data") });
     cleanup = () => rmSync(dir, { recursive: true, force: true });
     process.chdir(dir);
-    __resetTimekeeperPersistenceState();
+    resetTimekeeperPersistenceState();
   });
 
   afterEach(() => {
     detach();
-    __resetTimekeeperPersistenceState();
+    resetTimekeeperPersistenceState();
     // Restore BEFORE cleanup so the recursive `rmSync` does not see the
     // worker as standing in the directory it is about to delete.
     process.chdir(originalCwd);

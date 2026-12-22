@@ -28,9 +28,9 @@ export async function registerIcalCalendar(
 
 export * from "./config.js";
 export * from "./discord.js";
-export * from "./fetcher.js";
+export * from "./feed/fetcher.js";
+export * from "./feed/parser.js";
 export * from "./format.js";
 export * from "./logger.js";
-export * from "./parser.js";
 export * from "./service.js";
 export * from "./types.js";
