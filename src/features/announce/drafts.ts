@@ -8,17 +8,26 @@ export const ANNOUNCE_DRAFT_TTL_MS = 15 * 60 * 1000;
  * ```text
  * preview ──claim──▶ posting ──send ok──▶ posted
  *    │                  │
- *    │                  └──send fails──▶ preview (retry allowed)
+ *    │                  └──send throws──▶ unknown (terminal, never repostable)
  *    ├──cancel──▶ cancelled
- *    ├──supersede──▶ superseded
+ * ├──supersede──▶ superseded
  *    └──TTL──▶ superseded
  * ```
  *
  * `posting` is the in-flight public send: it is claimed atomically so a
  * second confirm can never start a duplicate post, and cancel/edit/expiry
- * all refuse to touch it until the send resolves. Terminal states
- * (`posted` / `cancelled` / `superseded`) redact the draft content
- * immediately; skeletons are fully removed by the TTL sweep.
+ * all refuse to touch it until the send resolves. Discord has no send
+ * idempotency, so a thrown send is outcome-UNKNOWN — the draft terminates
+ * as `unknown` and is never returned to a re-postable preview; only
+ * failures proven to happen before the send call (permissions, channel
+ * resolution, card construction) leave the draft actionable.
+ *
+ * Terminal states (`posted` / `cancelled` / `superseded` / `unknown`)
+ * redact the draft content immediately; skeletons are fully removed by
+ * the TTL sweep. The 15-minute content-retention bound also applies to
+ * in-flight sends: once a `posting` draft passes `expiresAt`, sweep
+ * releases its title/body/color while keeping the skeleton so the send
+ * outcome can still be recorded.
  */
 export type AnnounceDraftState =
   | "preview"
@@ -26,13 +35,13 @@ export type AnnounceDraftState =
   | "posted"
   | "cancelled"
   | "superseded"
-  | "failed";
+  | "unknown";
 
 const TERMINAL_STATES: ReadonlySet<AnnounceDraftState> = new Set([
   "posted",
   "cancelled",
   "superseded",
-  "failed",
+  "unknown",
 ]);
 
 export function isTerminalDraftState(state: AnnounceDraftState): boolean {
@@ -158,12 +167,9 @@ export function createAnnounceDraftStore(
         terminate(draft, state);
         return;
       }
-      // The only legal non-terminal transition is the send-failure
-      // revert posting→preview; every other state→state move is a no-op
-      // so a terminal draft can never be resurrected.
-      if (draft.state === "posting" && state === "preview") {
-        draft.state = "preview";
-      }
+      // Non-terminal marks are no-ops: `preview` exists only at create
+      // and `posting` only via `claim`. A send outcome is never a
+      // retryable preview — unknown results terminate as `unknown`.
     },
     claim(id) {
       const draft = drafts.get(id);
@@ -179,6 +185,15 @@ export function createAnnounceDraftStore(
     sweep() {
       let removed = 0;
       for (const [id, draft] of drafts) {
+        if (draft.state === "posting" && now() >= draft.expiresAt) {
+          // TTL bounds content retention even for in-flight sends:
+          // release title/body/color now. The skeleton stays until the
+          // send resolves so its outcome (posted/unknown) is still
+          // recorded; a permanently hung send leaves only this empty
+          // skeleton, never the content.
+          redact(draft);
+          continue;
+        }
         if (isExpiredPreview(draft) || isTerminalDraftState(draft.state)) {
           drafts.delete(id);
           removed += 1;

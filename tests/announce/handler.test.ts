@@ -313,6 +313,34 @@ describe("announce draft store", () => {
     store.sweep();
     expect(store.get(expired.id)).toBeUndefined();
   });
+
+  it("releases posting content at TTL while keeping the skeleton for outcome tracking", () => {
+    let now = 0;
+    const store = createAnnounceDraftStore({ ttlMs: 1000, now: () => now });
+    const draft = store.create({
+      userId: "u",
+      guildId: "g",
+      channelId: "c",
+      title: "secret-title",
+      body: "secret-body",
+      color: 0x112233,
+    });
+    store.claim(draft.id);
+    now = 2000; // TTL passes while the send is still in flight
+    store.sweep();
+    const skeleton = store.get(draft.id);
+    // Content retention bound holds even mid-send: title/body/color are
+    // gone, but the skeleton remains so the outcome can still land.
+    expect(skeleton?.state).toBe("posting");
+    expect(skeleton?.title).toBe("");
+    expect(skeleton?.body).toBe("");
+    expect(skeleton?.color).toBeNull();
+    // The send resolving afterwards still records its terminal state.
+    store.mark(draft.id, "posted");
+    expect(store.get(draft.id)?.state).toBe("posted");
+    store.sweep();
+    expect(store.get(draft.id)).toBeUndefined();
+  });
 });
 
 describe("announce modal submit", () => {
@@ -481,24 +509,35 @@ describe("announce confirm/cancel/edit", () => {
     expect(stale.__replies[0]?.content).toContain("期限切れ");
   });
 
-  it("reports send failure without claiming success", async () => {
-    const { handler, ids } = await previewed();
+  it("terminates as unknown on send throw — never repostable, content released", async () => {
+    const { handler, drafts, ids } = await previewed();
     const failing = makeChannel(async () => {
       throw new Error("missing permissions");
     });
     const confirm = await clickButton(handler, ids.confirm, {
       client: { user: { id: "bot1" }, channels: { fetch: vi.fn(async () => failing) } },
     });
-    expect(confirm.__replies[0]?.content).toContain("失敗");
-    expect(confirm.__updates).toHaveLength(0);
-    // Draft remains actionable so the user can retry.
+    // Outcome is unknown: Discord may have created the message, so the
+    // preview is replaced by a terminal notice — no retry path remains.
+    expect(confirm.__updates).toHaveLength(1);
+    const notice = JSON.stringify(confirm.__updates[0]?.components ?? []);
+    expect(notice).toContain("結果を確認できませんでした");
+    expect(notice).toContain("再送できません");
+    const draft = drafts.get("draft-1");
+    expect(draft?.state).toBe("unknown");
+    expect(draft?.title).toBe("");
+    expect(draft?.body).toBe("");
+    expect(draft?.color).toBeNull();
+
+    // A second confirm on the same draft can never resend.
     const retry = await clickButton(handler, ids.confirm, {
       client: {
         user: { id: "bot1" },
         channels: { fetch: vi.fn(async () => makeChannel()) },
       },
     });
-    expect(retry.__updates).toHaveLength(1);
+    expect(retry.__replies[0]?.content).toContain("無効");
+    expect(failing.send).toHaveBeenCalledTimes(1);
   });
 
   it("rejects when the bot lacks channel send permission", async () => {
@@ -579,7 +618,7 @@ describe("announce lifecycle hardening", () => {
     expect(channel.send).toHaveBeenCalledTimes(1);
   });
 
-  it("reverts to preview when the send fails, keeping content for retry", async () => {
+  it("keeps the draft non-repostable when the send outcome is unknown", async () => {
     const { handler, drafts, ids } = await previewed();
     let attempts = 0;
     const flaky = makeChannel(async () => {
@@ -590,15 +629,44 @@ describe("announce lifecycle hardening", () => {
     const client = { user: { id: "bot1" }, channels: { fetch: vi.fn(async () => flaky) } };
 
     const failed = await clickButton(handler, ids.confirm, { client });
-    expect(failed.__replies[0]?.content).toContain("失敗");
-    expect(failed.__replies[0]?.content).toContain("送信済みの可能性");
+    expect(failed.__updates).toHaveLength(1);
     const draft = drafts.get("draft-1");
-    expect(draft?.state).toBe("preview");
-    expect(draft?.title).toBe("タイトル");
+    expect(draft?.state).toBe("unknown");
+    // Terminal redaction: no title/body/color is retained past the
+    // outcome, satisfying the 15-minute content bound immediately.
+    expect(draft?.title).toBe("");
+    expect(draft?.body).toBe("");
+    expect(draft?.color).toBeNull();
+
+    // Even though the flaky channel would now succeed, the same draft
+    // must never produce a second public message.
+    const retry = await clickButton(handler, ids.confirm, { client });
+    expect(retry.__replies[0]?.content).toContain("無効");
+    expect(flaky.send).toHaveBeenCalledTimes(1);
+    expect(drafts.get("draft-1")?.state).toBe("unknown");
+  });
+
+  it("keeps the draft retryable when the channel cannot be resolved (proven unsent)", async () => {
+    const { handler, drafts, ids } = await previewed();
+    let fetches = 0;
+    const client = {
+      user: { id: "bot1" },
+      channels: {
+        fetch: vi.fn(async () => {
+          fetches += 1;
+          if (fetches === 1) throw new Error("unknown channel");
+          return makeChannel();
+        }),
+      },
+    };
+
+    const failed = await clickButton(handler, ids.confirm, { client });
+    expect(failed.__replies[0]?.content).toContain("チャンネル");
+    // Nothing was sent, so the draft stays an actionable preview.
+    expect(drafts.get("draft-1")?.state).toBe("preview");
 
     const retry = await clickButton(handler, ids.confirm, { client });
     expect(retry.__updates).toHaveLength(1);
-    expect(flaky.send).toHaveBeenCalledTimes(2);
     expect(drafts.get("draft-1")?.state).toBe("posted");
   });
 
@@ -640,6 +708,39 @@ describe("announce lifecycle hardening", () => {
     // `posting` is not TTL-expirable: the in-flight send resolves to a
     // terminal posted state instead of being silently dropped.
     expect(channel.send).toHaveBeenCalledTimes(1);
+    expect(drafts.get("draft-1")?.state).toBe("posted");
+  });
+
+  it("releases draft content when TTL passes mid-send, still completing the post", async () => {
+    const nowRef = { value: 1_000_000 };
+    const { handler, drafts } = makeHandler(nowRef);
+    const preview = await submitModal(handler, {});
+    const ids = buttonIdsFromPreview(preview);
+    const { channel, client, finish } = deferredChannel();
+
+    const confirmPromise = handler.handleInteraction(
+      makeInteraction({ isButton: () => true, customId: ids.confirm, client }),
+    );
+    await vi.waitFor(() => expect(channel.send).toHaveBeenCalledTimes(1));
+    nowRef.value += 20 * 60 * 1000; // TTL passes while Discord send is in flight
+    // The periodic sweep releases content even though the send is still
+    // unresolved — the 15-minute retention bound is not suspended by
+    // `posting`.
+    drafts.sweep();
+    const midFlight = drafts.get("draft-1");
+    expect(midFlight?.state).toBe("posting");
+    expect(midFlight?.title).toBe("");
+    expect(midFlight?.body).toBe("");
+    expect(midFlight?.color).toBeNull();
+    finish();
+    await confirmPromise;
+
+    // The send payload was already built at claim time, so the public
+    // post carries the full content; only the stored copy is released.
+    const sendOptions = channel.send.mock.calls[0]?.[0] as {
+      components?: { components?: { content?: string }[] }[];
+    };
+    expect(JSON.stringify(sendOptions.components)).toContain("タイトル");
     expect(drafts.get("draft-1")?.state).toBe("posted");
   });
 
