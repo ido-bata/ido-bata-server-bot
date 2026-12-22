@@ -11,6 +11,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - **Fixed** — bug fixes
 - **Security** — vulnerability fixes
 
+## [0.4.0] - 2026-12-22
+
+Discord Components V2 対応リリース。主要な読み取り系コマンドを V2 カード/折りたたみ表示へ移行し、告知作成・Spotify 再生状況・タイムキーパー操作・カレンダー一覧の操作性を改善した。
+
+### Added
+
+- **Components V2 互換基盤** (`src/lib/components/`): typed builders、component/text 予算計測、collapsible ページ分割、menu-action dispatch、modal field 取り出しの共通層 (#134)
+- **`/privacy` status と `/help` の折りたたみ式 V2 表示**: 長い同意状態・コマンド一覧を collapsible item に分割し、4000 文字予算を超える場合はページ分割 (#135)
+- **`/announce` 告知カード作成**: モーダル入力 + Color Picker によるアクセントカラー指定、プレビュー → 確定投稿のドラフトフロー (#136)
+- **Spotify now-playing の V2 カード化**: artwork URL 許可リスト付きセクション表示 (#137)
+- **`/timekeeper next` ステータスパネル**: フェーズ進行を V2 パネル + Overflow Menu で表示し、モデレーター操作をメニュー化 (#138)
+- **`/calendar list` 展開式一覧**: イベントごとの collapsible 詳細 + 前へ/次へページング (#139)
+
+### Fixed
+
+- **Spotify now-playing カードの孤児化**: 編集失敗時にメッセージ ID を破棄していたため、結果不明のまま残った旧カードが永久に残り得た。編集結果を `ok | missing | unknown` に分類し、`unknown` は旧 ID を追跡して次回更新で再試行、`missing` のみ新規カードへ置き換える。起動時に bot 投稿の旧 embed カードを sweep する (#148)
+- **告知ドラフトのライフサイクル・権限・TTL**: confirm の claim を atomic 化して二重投稿を防止、`posting` 中の cancel/edit を拒否、送信失敗時は `preview` へ内容を保持して復帰。投稿時に member/bot の SendMessages 権限を fail-closed で再評価。TTL 切れドラフトのコンテンツを terminal 状態で redact し、stale edit modal は下書きを生成せず通知のみ返す (#149)
+- **`/calendar list` の全予定到達保証**: ページ分割を「10件上限」と「Text Display 4000文字 / コンポーネント40個予算」の単一結果 `buildCalendarListPages` に統一。長文 description によるイベント欠落を解消し、単一巨大イベントは collapsible item 粒度でページ跨ぎ分割。詳細本文の打ち切りを廃止 (#150)
+- **リポジトリ規約適合**: guard ルールに合わせたレイアウト・命名・wire 形式の整合（`tmp-audio` → `timekeeper-audio` 等）と `ws` 依存の override による GHSA-37g9-w4hg-h9qr 対応 (#140)
+
 ## [0.3.5] - 2026-11-22
 
 Hotfix for a production outage: the timekeeper silently stopped firing for
