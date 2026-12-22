@@ -312,6 +312,18 @@ async function handleButton(interaction: AnnounceInteraction, deps: ResolvedDeps
     return;
   }
 
+  // Card construction is local and cannot partially send: build it
+  // BEFORE the claim so a construction failure is a proven-unsent error
+  // and the draft stays retryable.
+  let card: APIMessageTopLevelComponent[];
+  try {
+    card = buildAnnounceCard(draft);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    await replyEphemeral(interaction, `告知カードを構築できませんでした: ${reason}`);
+    return;
+  }
+
   // Atomic preview→posting claim: a concurrent confirm, cancel, edit, or
   // TTL expiry can no longer interleave with the public send. Only one
   // claim can win, so at most one card is ever posted per draft.
@@ -324,20 +336,25 @@ async function handleButton(interaction: AnnounceInteraction, deps: ResolvedDeps
   let posted: { url?: string } | unknown;
   try {
     posted = await target.channel.send({
-      components: buildAnnounceCard(claimed),
+      components: card,
       flags: COMPONENTS_V2_FLAG,
       allowedMentions: { parse: [] },
     });
   } catch (error) {
-    // Discord offers no send idempotency, so a thrown send is treated as
-    // "not confirmed posted": the draft reverts to preview so the user
-    // can retry, and the reply warns that the message may have landed.
-    deps.drafts.mark(draft.id, "preview");
+    // Discord has no send idempotency: a thrown send may still have
+    // created the message, so the outcome is UNKNOWN. The draft
+    // terminates and can never return to a re-postable preview — only
+    // failures proven before the send call keep it actionable.
+    deps.drafts.mark(draft.id, "unknown");
     const reason = error instanceof Error ? error.message : String(error);
-    await replyEphemeral(
-      interaction,
-      `告知の投稿に失敗しました（送信済みの可能性があります。チャンネルを確認してから再試行してください）: ${reason}`,
-    );
+    await interaction.update({
+      components: [
+        textDisplayComponent(
+          `告知の投稿結果を確認できませんでした（メッセージが投稿された可能性があります）。重複防止のためこの下書きでは再送できません。チャンネルを確認し、必要な場合は新しく /announce を作成してください。（${reason}）`,
+        ),
+      ],
+      flags: V2_EPHEMERAL_FLAGS,
+    });
     return;
   }
 
