@@ -5,6 +5,7 @@ import {
   createCalendarSlashCommand,
 } from "../../src/features/ical-calendar/discord.js";
 import {
+  buildCalendarListPages,
   buildEventListComponents,
   CALENDAR_LIST_PAGE_SIZE,
   calendarListButtonId,
@@ -13,6 +14,7 @@ import {
 import type { CalendarService } from "../../src/features/ical-calendar/service.js";
 import type { CalendarEvent } from "../../src/features/ical-calendar/types.js";
 import { COMPONENTS_V2_FLAG } from "../../src/lib/components/constants.js";
+import { measureTextChars } from "../../src/lib/components/reply.js";
 import { collectComponentText } from "../lib/component-text.js";
 
 const NOW = new Date("2026-09-13T00:00:00Z"); // 09:00 JST
@@ -54,11 +56,9 @@ describe("buildEventListComponents", () => {
       makeEvent({ uid: "a", summary: "Earlier", startAt: new Date("2026-09-21T00:00:00Z") }),
     ];
     const components = buildEventListComponents(events, SOURCE_NAMES, 0, NOW);
-    const labels = collectComponentText(components).filter(
-      (t) => t.includes("Earlier") || t.includes("Later"),
-    );
-    expect(labels[0]).toContain("Earlier");
-    expect(labels[1]).toContain("Later");
+    const joined = collectComponentText(components).join("\n");
+    expect(joined.indexOf("Earlier")).toBeGreaterThanOrEqual(0);
+    expect(joined.indexOf("Earlier")).toBeLessThan(joined.indexOf("Later"));
   });
 
   it("distinguishes all-day, ongoing, and missing end-time events", () => {
@@ -182,6 +182,103 @@ describe("buildEventListComponents", () => {
   });
 });
 
+describe("buildCalendarListPages", () => {
+  function allEventTexts(pages: ReturnType<typeof buildCalendarListPages>): string[] {
+    return pages.map((page) => collectComponentText(page).join("\n"));
+  }
+
+  it("splits pages by the text budget so long descriptions never lose events", () => {
+    // ~1500 chars each: three of these overflow the old count-only page
+    // budget even though they fit the 10-event cap.
+    const longDescription = "詳細説明".repeat(375);
+    const events = [0, 1, 2].map((i) =>
+      makeEvent({ uid: `long-${i}`, summary: `Long ${i}`, description: longDescription }),
+    );
+    const pages = buildCalendarListPages(events, SOURCE_NAMES, NOW);
+    expect(pages.length).toBeGreaterThan(1);
+    const texts = allEventTexts(pages);
+    for (const uid of ["long-0", "long-1", "long-2"]) {
+      const hits = texts.filter((t) => t.includes(`イベントID: ${uid}`));
+      expect(hits).toHaveLength(1);
+    }
+    for (const page of pages) {
+      expect(measureTextChars(page)).toBeLessThanOrEqual(4000);
+      expect(page.length).toBeLessThanOrEqual(40);
+    }
+  });
+
+  it("keeps every event reachable exactly once across mixed-size pages", () => {
+    const events = Array.from({ length: 25 }, (_, i) =>
+      makeEvent({
+        uid: `mix-${i}`,
+        summary: `Mix ${i}`,
+        description: i % 3 === 0 ? "詳細".repeat(500) : "",
+      }),
+    );
+    const pages = buildCalendarListPages(events, SOURCE_NAMES, NOW);
+    const joined = allEventTexts(pages).join("\n");
+    for (let i = 0; i < 25; i++) {
+      expect(joined.match(new RegExp(`イベントID: mix-${i}\\b`, "g"))).toHaveLength(1);
+    }
+    // Header totals come from the same page list that renders the pages.
+    expect(pages[0] && collectComponentText(pages[0]).join("\n")).toContain(`全 25 件`);
+    expect(collectComponentText(pages[0] ?? []).join("\n")).toContain(`1/${pages.length} ページ`);
+    expect(collectComponentText(pages[pages.length - 1] ?? []).join("\n")).toContain(
+      `${pages.length}/${pages.length} ページ`,
+    );
+  });
+
+  it("splits a single oversized event across pages without dropping content", () => {
+    const marker = "TAIL-MARKER-12345";
+    const description = `${"あ".repeat(200)}\n`.repeat(60) + marker;
+    const events = [makeEvent({ uid: "huge", summary: "Huge", description })];
+    const pages = buildCalendarListPages(events, SOURCE_NAMES, NOW);
+    expect(pages.length).toBeGreaterThan(1);
+    const joined = allEventTexts(pages).join("\n");
+    expect(joined).toContain("イベントID: huge");
+    expect(joined).toContain(marker);
+    // Every page stays inside both budgets.
+    for (const page of pages) {
+      expect(measureTextChars(page)).toBeLessThanOrEqual(4000);
+      expect(page.length).toBeLessThanOrEqual(40);
+    }
+  });
+
+  it("does not duplicate duplicate-uid events across a page boundary", () => {
+    const events = Array.from({ length: CALENDAR_LIST_PAGE_SIZE + 2 }, (_, i) =>
+      makeEvent({ uid: "dup-across", summary: `Dup ${i}`, description: "詳細".repeat(200) }),
+    );
+    const pages = buildCalendarListPages(events, SOURCE_NAMES, NOW);
+    const joined = allEventTexts(pages).join("\n");
+    expect(joined.match(/イベントID: dup-across/g)).toHaveLength(CALENDAR_LIST_PAGE_SIZE + 2);
+  });
+
+  it("returns a single empty-state page for zero events", () => {
+    const pages = buildCalendarListPages([], SOURCE_NAMES, NOW);
+    expect(pages).toHaveLength(1);
+    expect(collectComponentText(pages[0] ?? []).join("\n")).toContain(
+      "予定されているイベントはありません",
+    );
+  });
+
+  it("chains next buttons through every page and disables them at the end", () => {
+    const events = Array.from({ length: CALENDAR_LIST_PAGE_SIZE + 1 }, (_, i) =>
+      makeEvent({ uid: `chain-${i}`, summary: `Chain ${i}` }),
+    );
+    const pages = buildCalendarListPages(events, SOURCE_NAMES, NOW);
+    expect(pages).toHaveLength(2);
+    const serialized = pages.map((p) => JSON.stringify(p));
+    // Page 0's next targets page 1; page 1's next is disabled.
+    expect(serialized[0]).toContain(calendarListButtonId("next", 1));
+    expect(serialized[0]).toContain('"disabled":true'); // prev on page 0
+    expect(serialized[1]).toContain(calendarListButtonId("prev", 0));
+    // The last page's next button still carries a custom_id (targeting the
+    // out-of-range page, which the handler clamps) but is disabled.
+    expect(serialized[1]).toContain(calendarListButtonId("next", 2));
+    expect(serialized[1]).toMatch(/calendar:list:next:2[\s\S]*"disabled":true/);
+  });
+});
+
 describe("calendar list button ids", () => {
   it("round-trips direction and target page", () => {
     expect(parseCalendarListButtonId(calendarListButtonId("next", 2))).toEqual({
@@ -288,6 +385,19 @@ describe("bindDiscordCalendarCommands list reply", () => {
     const text = collectComponentText(sent.components).join("\n");
     expect(text).toContain("2/2 ページ");
     expect(text).toContain("Event 10");
+  });
+
+  it("clears the panel when the cache empties before a page click", async () => {
+    const [listener] = captureBinder(fakeService([]));
+    const update = vi.fn(async (options?: Record<string, unknown>) => options);
+    await listener?.({
+      isChatInputCommand: () => false,
+      isButton: () => true,
+      customId: calendarListButtonId("next", 1),
+      update,
+      reply: vi.fn(async (options?: Record<string, unknown>) => options),
+    });
+    expect(update).toHaveBeenCalledWith({ components: [] });
   });
 
   it("keeps /calendar show returning plain content", async () => {
