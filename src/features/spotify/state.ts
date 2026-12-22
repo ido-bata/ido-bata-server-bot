@@ -67,7 +67,8 @@ export class NowPlayingStore {
     return (
       entry.track.title === track.title &&
       entry.track.artist === track.artist &&
-      entry.track.trackId === track.trackId
+      entry.track.trackId === track.trackId &&
+      entry.track.artworkUrl === track.artworkUrl
     );
   }
 }

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   isSpotifyActivity,
   parseSpotifyActivity,
+  resolveArtworkUrl,
   type SpotifyActivityShape,
 } from "../../src/features/spotify/activity.js";
 
@@ -17,7 +18,7 @@ describe("spotify activity", () => {
     syncId: "4uLU6hMCjMI75M1A2tKUQC",
     assets: {
       largeText: "Whenever You Need Somebody",
-      largeImage: "spotify:album:123",
+      largeImage: "spotify:abc123DEF456",
       smallText: null,
       smallImage: null,
     },
@@ -71,6 +72,7 @@ describe("spotify activity", () => {
       startedAtMs: 1_700_000_000_000,
       endsAtMs: 1_700_000_180_000,
       trackId: "4uLU6hMCjMI75M1A2tKUQC",
+      artworkUrl: "https://i.scdn.co/image/abc123DEF456",
     });
   });
 
@@ -98,5 +100,37 @@ describe("spotify activity", () => {
       spotifyActivity,
     ]);
     expect(track?.title).toBe("Never Gonna Give You Up");
+  });
+});
+
+describe("resolveArtworkUrl", () => {
+  it("maps spotify: asset ids to the Spotify CDN", () => {
+    expect(resolveArtworkUrl("spotify:abc123DEF456")).toBe("https://i.scdn.co/image/abc123DEF456");
+  });
+
+  it("maps mp:external assets to the Discord media proxy", () => {
+    expect(resolveArtworkUrl("mp:external/abc123/art.png")).toBe(
+      "https://media.discordapp.net/external/abc123/art.png",
+    );
+  });
+
+  it("accepts direct https URLs on trusted CDN hosts", () => {
+    expect(resolveArtworkUrl("https://i.scdn.co/image/xyz")).toBe("https://i.scdn.co/image/xyz");
+    expect(resolveArtworkUrl("https://media.discordapp.net/external/a/b.png")).toBe(
+      "https://media.discordapp.net/external/a/b.png",
+    );
+  });
+
+  it("rejects untrusted, malformed, and non-URL assets", () => {
+    expect(resolveArtworkUrl(null)).toBeNull();
+    expect(resolveArtworkUrl("")).toBeNull();
+    expect(resolveArtworkUrl("spotify:")).toBeNull();
+    expect(resolveArtworkUrl("spotify:bad id!")).toBeNull();
+    expect(resolveArtworkUrl("mp:internal/abc")).toBeNull();
+    expect(resolveArtworkUrl("mp:external/")).toBeNull();
+    expect(resolveArtworkUrl("http://i.scdn.co/image/x")).toBeNull();
+    expect(resolveArtworkUrl("https://evil.example.com/x.png")).toBeNull();
+    expect(resolveArtworkUrl("12345678901234567890123456789012")).toBeNull();
+    expect(resolveArtworkUrl("not a url")).toBeNull();
   });
 });

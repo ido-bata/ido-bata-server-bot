@@ -4,7 +4,7 @@ import { ChannelType, Events } from "discord.js";
 import { childFor, getRootLogger } from "../../lib/logger/index.js";
 import type { SpotifyActivityShape } from "./activity.js";
 import { isSpotifyConfigured, type SpotifyConfig } from "./config.js";
-import type { NowPlayingEmbedContent } from "./formatter.js";
+import type { NowPlayingMessagePayload } from "./formatter.js";
 import { createSpotifyNowPlayingHandler, type NowPlayingHandlerResult } from "./handler.js";
 import { NowPlayingStore } from "./state.js";
 
@@ -13,12 +13,12 @@ const logger = childFor(getRootLogger(), "spotify");
 const PRUNE_INTERVAL_MS = 60_000;
 
 type EditableMessage = {
-  edit: (content: { embeds: NowPlayingEmbedContent[] }) => Promise<unknown>;
+  edit: (content: NowPlayingMessagePayload) => Promise<unknown>;
   delete: () => Promise<unknown>;
 };
 
 type SendableChannel = {
-  send: (content: { embeds: NowPlayingEmbedContent[] }) => Promise<EditableMessage>;
+  send: (content: NowPlayingMessagePayload) => Promise<EditableMessage>;
 };
 
 function isSendableChannel(channel: Channel | null): channel is TextBasedChannel & SendableChannel {
@@ -60,14 +60,6 @@ async function resolveDmChannel(
   return dm;
 }
 
-function toEmbedContent(content: NowPlayingEmbedContent): NowPlayingEmbedContent {
-  return content;
-}
-
-function toEmbedPayload(content: NowPlayingEmbedContent): { embeds: NowPlayingEmbedContent[] } {
-  return { embeds: [toEmbedContent(content)] };
-}
-
 function createSpotifyService(client: Client, config: SpotifyConfig): { stop: () => void } {
   if (!isSpotifyConfigured(config)) {
     logger.warn(
@@ -80,20 +72,20 @@ function createSpotifyService(client: Client, config: SpotifyConfig): { stop: ()
 
   const sendEmbed = async (
     userId: string,
-    embed: NowPlayingEmbedContent,
+    payload: NowPlayingMessagePayload,
   ): Promise<string | null> => {
     const target = await resolveEmbedTarget(client, config, userId);
     if (!target) {
       return null;
     }
-    const message = await target.send(toEmbedPayload(embed));
+    const message = await target.send(payload);
     return message ? (extractMessageId(message) ?? null) : null;
   };
 
   const editEmbed = async (
     userId: string,
     messageId: string,
-    embed: NowPlayingEmbedContent,
+    payload: NowPlayingMessagePayload,
   ): Promise<void> => {
     const target = await resolveEmbedTarget(client, config, userId);
     if (!target) {
@@ -103,7 +95,7 @@ function createSpotifyService(client: Client, config: SpotifyConfig): { stop: ()
     if (!fetched) {
       throw new Error(`Spotify embed message ${messageId} not found for ${userId}`);
     }
-    await fetched.edit(toEmbedPayload(embed));
+    await fetched.edit(payload);
   };
 
   const deleteEmbed = async (userId: string, messageId: string): Promise<void> => {
