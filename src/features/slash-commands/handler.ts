@@ -1,6 +1,7 @@
 import type { Client } from "discord.js";
 import { Events } from "discord.js";
 
+import type { AnnounceCommandDeps } from "../announce/command.js";
 import type { AnonCommandDeps } from "./anon.js";
 import { handlePrivacyButton, type PrivacyCommandDeps } from "./privacy.js";
 import { createSlashCommandRegistry, type SlashCommandRegistry } from "./registry.js";
@@ -39,7 +40,11 @@ type HandlerDependencies = {
    * dispatcher forwards the entry matching `interaction.commandName`
    * so each command only sees its own deps.
    */
-  commandDeps?: { privacy?: PrivacyCommandDeps; anon?: AnonCommandDeps };
+  commandDeps?: {
+    privacy?: PrivacyCommandDeps;
+    anon?: AnonCommandDeps;
+    announce?: AnnounceCommandDeps;
+  };
 };
 
 export function createSlashCommandHandler(deps: HandlerDependencies = {}) {

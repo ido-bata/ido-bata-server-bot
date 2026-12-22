@@ -16,6 +16,7 @@ import { createConsentService } from "./consent/service.js";
 import type { ReactionTarget } from "./consent/types.js";
 import { createDiscordClient } from "./discord-client.js";
 import { registerAnnounceHandlers } from "./features/announce/handler.js";
+import { createAnnounceAccessChecker } from "./features/announce/permissions.js";
 import { readAnonymousChatConfig } from "./features/anonymous-chat/config.js";
 import { createDiscordAnonAdapters } from "./features/anonymous-chat/discord.js";
 import { createAnonymousChatService } from "./features/anonymous-chat/service.js";
@@ -440,6 +441,7 @@ async function main(): Promise<void> {
         "menu action item handler failed",
       ),
   });
+  const announceAccessCheck = createAnnounceAccessChecker(client);
   registerSlashCommandHandlers(client, {
     commandDeps: {
       privacy:
@@ -455,6 +457,7 @@ async function main(): Promise<void> {
             }
           : undefined,
       anon: { service: anonService },
+      announce: { checkAccess: announceAccessCheck },
     },
   });
   statusStore.set({
@@ -463,7 +466,7 @@ async function main(): Promise<void> {
       "slash-commands": { state: "enabled" },
     },
   });
-  registerAnnounceHandlers(client);
+  registerAnnounceHandlers(client, { checkAccess: announceAccessCheck });
   registerScheduledAnnouncements(client);
   registerMessageAuditHandlers(client, {
     config: messageAuditConfig,

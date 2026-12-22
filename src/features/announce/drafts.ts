@@ -2,7 +2,42 @@ import { randomUUID } from "node:crypto";
 
 export const ANNOUNCE_DRAFT_TTL_MS = 15 * 60 * 1000;
 
-export type AnnounceDraftState = "preview" | "posted" | "cancelled" | "superseded";
+/**
+ * Draft lifecycle:
+ *
+ * ```text
+ * preview ──claim──▶ posting ──send ok──▶ posted
+ *    │                  │
+ *    │                  └──send fails──▶ preview (retry allowed)
+ *    ├──cancel──▶ cancelled
+ *    ├──supersede──▶ superseded
+ *    └──TTL──▶ superseded
+ * ```
+ *
+ * `posting` is the in-flight public send: it is claimed atomically so a
+ * second confirm can never start a duplicate post, and cancel/edit/expiry
+ * all refuse to touch it until the send resolves. Terminal states
+ * (`posted` / `cancelled` / `superseded`) redact the draft content
+ * immediately; skeletons are fully removed by the TTL sweep.
+ */
+export type AnnounceDraftState =
+  | "preview"
+  | "posting"
+  | "posted"
+  | "cancelled"
+  | "superseded"
+  | "failed";
+
+const TERMINAL_STATES: ReadonlySet<AnnounceDraftState> = new Set([
+  "posted",
+  "cancelled",
+  "superseded",
+  "failed",
+]);
+
+export function isTerminalDraftState(state: AnnounceDraftState): boolean {
+  return TERMINAL_STATES.has(state);
+}
 
 export type AnnounceDraft = {
   id: string;
@@ -31,7 +66,19 @@ export type AnnounceDraftStore = {
   ) => AnnounceDraft;
   get: (id: string) => AnnounceDraft | undefined;
   mark: (id: string, state: AnnounceDraftState) => void;
+  /**
+   * Atomically transitions a still-actionable preview draft to `posting`.
+   * Returns the claimed draft, or `undefined` when the draft is missing,
+   * expired, already claimed, or already terminal — callers MUST treat
+   * `undefined` as "someone else owns this draft now".
+   */
+  claim: (id: string) => AnnounceDraft | undefined;
+  /** Releases content of terminal/expired drafts; returns removed count. */
+  sweep: () => number;
 };
+
+/** How often expired/terminal skeletons are physically removed. */
+const SWEEP_INTERVAL_CAP_MS = 60_000;
 
 export function createAnnounceDraftStore(
   options: { ttlMs?: number; now?: () => number; generateId?: () => string } = {},
@@ -41,17 +88,37 @@ export function createAnnounceDraftStore(
   const generateId = options.generateId ?? (() => randomUUID());
   const drafts = new Map<string, AnnounceDraft>();
 
-  return {
+  function redact(draft: AnnounceDraft): void {
+    draft.title = "";
+    draft.body = "";
+    draft.color = null;
+  }
+
+  function terminate(draft: AnnounceDraft, state: AnnounceDraftState): void {
+    draft.state = state;
+    redact(draft);
+  }
+
+  function isExpiredPreview(draft: AnnounceDraft): boolean {
+    return draft.state === "preview" && now() >= draft.expiresAt;
+  }
+
+  const store: AnnounceDraftStore = {
     create(input) {
       const createdAt = now();
-      for (const draft of drafts.values()) {
+      // Release every terminal/expired skeleton first, then drop the
+      // same-binding previews this new draft supersedes — their content
+      // is discarded immediately rather than lingering until the next
+      // sweep tick.
+      store.sweep();
+      for (const [id, draft] of drafts) {
         if (
           draft.state === "preview" &&
           draft.userId === input.userId &&
           draft.guildId === input.guildId &&
           draft.channelId === input.channelId
         ) {
-          draft.state = "superseded";
+          drafts.delete(id);
         }
       }
       const draft: AnnounceDraft = {
@@ -72,17 +139,63 @@ export function createAnnounceDraftStore(
     get(id) {
       const draft = drafts.get(id);
       if (!draft) return undefined;
-      if (draft.state === "preview" && now() >= draft.expiresAt) {
-        draft.state = "superseded";
+      if (isExpiredPreview(draft)) {
+        terminate(draft, "superseded");
         return undefined;
       }
       return draft;
     },
     mark(id, state) {
       const draft = drafts.get(id);
-      if (draft) draft.state = state;
+      if (!draft) return;
+      if (state === "posting") {
+        // `posting` is only reachable through `claim`, which performs the
+        // atomic preview→posting transition. A bare mark must never skip
+        // that check.
+        return;
+      }
+      if (isTerminalDraftState(state)) {
+        terminate(draft, state);
+        return;
+      }
+      // The only legal non-terminal transition is the send-failure
+      // revert posting→preview; every other state→state move is a no-op
+      // so a terminal draft can never be resurrected.
+      if (draft.state === "posting" && state === "preview") {
+        draft.state = "preview";
+      }
+    },
+    claim(id) {
+      const draft = drafts.get(id);
+      if (!draft || draft.state !== "preview" || now() >= draft.expiresAt) {
+        if (draft && isExpiredPreview(draft)) {
+          terminate(draft, "superseded");
+        }
+        return undefined;
+      }
+      draft.state = "posting";
+      return draft;
+    },
+    sweep() {
+      let removed = 0;
+      for (const [id, draft] of drafts) {
+        if (isExpiredPreview(draft) || isTerminalDraftState(draft.state)) {
+          drafts.delete(id);
+          removed += 1;
+        }
+      }
+      return removed;
     },
   };
+
+  // Bound skeleton retention even when the store is never touched again:
+  // terminal and expired drafts are deleted on a timer, not only lazily.
+  const sweepTimer = setInterval(() => store.sweep(), Math.min(ttlMs, SWEEP_INTERVAL_CAP_MS));
+  if (typeof sweepTimer.unref === "function") {
+    sweepTimer.unref();
+  }
+
+  return store;
 }
 
 /** True while a draft can still be confirmed/cancelled/edited. */

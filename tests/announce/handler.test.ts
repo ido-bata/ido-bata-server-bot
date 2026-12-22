@@ -14,6 +14,7 @@ import {
   announceEditId,
   buildAnnounceModal,
 } from "../../src/features/announce/modal.js";
+import type { AnnounceAccessCheck } from "../../src/features/announce/permissions.js";
 import { collectComponentText } from "../lib/component-text.js";
 
 const V2_FLAGS = 32768 | 64; // IsComponentsV2 | Ephemeral
@@ -94,7 +95,10 @@ function makeInteraction(overrides: Record<string, unknown> = {}) {
   return interaction;
 }
 
-function makeHandler(nowRef?: { value: number }) {
+function makeHandler(
+  nowRef?: { value: number },
+  extraDeps: { checkAccess?: AnnounceAccessCheck } = {},
+) {
   let counter = 0;
   const drafts = createAnnounceDraftStore({
     now: () => nowRef?.value ?? 1_000_000,
@@ -103,6 +107,7 @@ function makeHandler(nowRef?: { value: number }) {
   const handler = createAnnounceHandler({
     drafts,
     now: () => nowRef?.value ?? 1_000_000,
+    checkAccess: extraDeps.checkAccess,
   });
   return { handler, drafts };
 }
@@ -240,9 +245,73 @@ describe("announce draft store", () => {
       body: "b2",
       color: 0,
     });
-    expect(store.get(first.id)).toMatchObject({ state: "superseded" });
+    // The superseded draft's content is discarded immediately by create().
+    expect(store.get(first.id)).toBeUndefined();
     now = 2000;
     expect(store.get(second.id)).toBeUndefined();
+  });
+
+  it("redacts content on terminal transitions and releases skeletons via sweep", () => {
+    let counter = 0;
+    const store = createAnnounceDraftStore({ generateId: () => `d${++counter}` });
+    const draft = store.create({
+      userId: "u",
+      guildId: "g",
+      channelId: "c",
+      title: "secret title",
+      body: "secret body",
+      color: 123,
+    });
+    store.mark(draft.id, "cancelled");
+    const skeleton = store.get(draft.id);
+    expect(skeleton?.state).toBe("cancelled");
+    expect(skeleton?.title).toBe("");
+    expect(skeleton?.body).toBe("");
+    expect(skeleton?.color).toBeNull();
+    expect(store.sweep()).toBe(1);
+    expect(store.get(draft.id)).toBeUndefined();
+  });
+
+  it("claims a preview exactly once and refuses expired/already-claimed drafts", () => {
+    let now = 0;
+    let counter = 0;
+    const store = createAnnounceDraftStore({
+      ttlMs: 1000,
+      now: () => now,
+      generateId: () => `d${++counter}`,
+    });
+    const draft = store.create({
+      userId: "u",
+      guildId: "g",
+      channelId: "c",
+      title: "t",
+      body: "b",
+      color: null,
+    });
+    expect(store.claim(draft.id)?.state).toBe("posting");
+    // Second claim loses — this is what makes double-confirm impossible.
+    expect(store.claim(draft.id)).toBeUndefined();
+    // mark cannot bypass claim or resurrect terminal states.
+    store.mark(draft.id, "posted");
+    store.mark(draft.id, "preview");
+    expect(store.get(draft.id)?.state).toBe("posted");
+
+    now = 2000;
+    const expired = store.create({
+      userId: "u",
+      guildId: "g",
+      channelId: "c2",
+      title: "t",
+      body: "b",
+      color: null,
+    });
+    now = 3000;
+    expect(store.claim(expired.id)).toBeUndefined();
+    // The expired claim terminates the draft; the skeleton is released
+    // by the next sweep.
+    expect(store.get(expired.id)).toMatchObject({ state: "superseded" });
+    store.sweep();
+    expect(store.get(expired.id)).toBeUndefined();
   });
 });
 
@@ -446,6 +515,176 @@ describe("announce confirm/cancel/edit", () => {
     });
     expect(noBotPerms.send).not.toHaveBeenCalled();
     expect(confirm.__replies[0]?.content).toContain("Bot");
+  });
+});
+
+describe("announce lifecycle hardening", () => {
+  async function previewed(setup?: { nowRef?: { value: number } }) {
+    const { handler, drafts } = makeHandler(setup?.nowRef);
+    const preview = await submitModal(handler, {});
+    return { handler, drafts, preview, ids: buttonIdsFromPreview(preview) };
+  }
+
+  function deferredChannel() {
+    let resolveSend: ((value: unknown) => void) | undefined;
+    const channel = makeChannel(
+      () =>
+        new Promise((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+    return {
+      channel,
+      client: { user: { id: "bot1" }, channels: { fetch: vi.fn(async () => channel) } },
+      finish: () => resolveSend?.({ url: "https://discord.com/channels/g1/c1/42" }),
+    };
+  }
+
+  it("posts at most one card when two confirms race a deferred send", async () => {
+    const { handler, drafts, ids } = await previewed();
+    const { channel, client, finish } = deferredChannel();
+
+    const first = handler.handleInteraction(
+      makeInteraction({ isButton: () => true, customId: ids.confirm, client }),
+    );
+    const second = handler.handleInteraction(
+      makeInteraction({ isButton: () => true, customId: ids.confirm, client }),
+    );
+    await vi.waitFor(() => expect(channel.send).toHaveBeenCalledTimes(1));
+    finish();
+    await Promise.all([first, second]);
+
+    expect(channel.send).toHaveBeenCalledTimes(1);
+    expect(drafts.get("draft-1")?.state).toBe("posted");
+  });
+
+  it("rejects cancel and edit while a confirm send is in flight", async () => {
+    const { handler, drafts, ids } = await previewed();
+    const { channel, client, finish } = deferredChannel();
+
+    const confirmPromise = handler.handleInteraction(
+      makeInteraction({ isButton: () => true, customId: ids.confirm, client }),
+    );
+    // Wait until the confirm has claimed the draft and is inside send().
+    await vi.waitFor(() => expect(channel.send).toHaveBeenCalledTimes(1));
+    const cancel = await clickButton(handler, ids.cancel, { client });
+    const edit = await clickButton(handler, ids.edit, { client });
+    finish();
+    await confirmPromise;
+
+    expect(drafts.get("draft-1")?.state).toBe("posted");
+    expect(cancel.__replies[0]?.content).toContain("無効");
+    expect(edit.__replies[0]?.content).toContain("無効");
+    expect(edit.__modals).toHaveLength(0);
+    expect(channel.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("reverts to preview when the send fails, keeping content for retry", async () => {
+    const { handler, drafts, ids } = await previewed();
+    let attempts = 0;
+    const flaky = makeChannel(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("gateway timeout");
+      return { url: "https://discord.com/channels/g1/c1/42" };
+    });
+    const client = { user: { id: "bot1" }, channels: { fetch: vi.fn(async () => flaky) } };
+
+    const failed = await clickButton(handler, ids.confirm, { client });
+    expect(failed.__replies[0]?.content).toContain("失敗");
+    expect(failed.__replies[0]?.content).toContain("送信済みの可能性");
+    const draft = drafts.get("draft-1");
+    expect(draft?.state).toBe("preview");
+    expect(draft?.title).toBe("タイトル");
+
+    const retry = await clickButton(handler, ids.confirm, { client });
+    expect(retry.__updates).toHaveLength(1);
+    expect(flaky.send).toHaveBeenCalledTimes(2);
+    expect(drafts.get("draft-1")?.state).toBe("posted");
+  });
+
+  it("keeps the draft actionable and unposted when checkAccess denies", async () => {
+    const checkAccess = vi.fn(async () => ({ ok: false as const, reason: "権限がありません" }));
+    const { handler, drafts } = makeHandler(undefined, { checkAccess });
+    const preview = await submitModal(handler, {});
+    const ids = buttonIdsFromPreview(preview);
+    const channel = makeChannel();
+    const confirm = await clickButton(handler, ids.confirm, {
+      client: { user: { id: "bot1" }, channels: { fetch: vi.fn(async () => channel) } },
+    });
+
+    expect(checkAccess).toHaveBeenCalledWith({
+      guildId: "g1",
+      channelId: "c1",
+      userId: "u1",
+    });
+    expect(confirm.__replies[0]?.content).toContain("権限がありません");
+    expect(channel.send).not.toHaveBeenCalled();
+    expect(drafts.get("draft-1")?.state).toBe("preview");
+  });
+
+  it("completes the post even when the draft expires mid-send", async () => {
+    const nowRef = { value: 1_000_000 };
+    const { handler, drafts } = makeHandler(nowRef);
+    const preview = await submitModal(handler, {});
+    const ids = buttonIdsFromPreview(preview);
+    const { channel, client, finish } = deferredChannel();
+
+    const confirmPromise = handler.handleInteraction(
+      makeInteraction({ isButton: () => true, customId: ids.confirm, client }),
+    );
+    await vi.waitFor(() => expect(channel.send).toHaveBeenCalledTimes(1));
+    nowRef.value += 20 * 60 * 1000; // TTL passes while Discord send is in flight
+    finish();
+    await confirmPromise;
+
+    // `posting` is not TTL-expirable: the in-flight send resolves to a
+    // terminal posted state instead of being silently dropped.
+    expect(channel.send).toHaveBeenCalledTimes(1);
+    expect(drafts.get("draft-1")?.state).toBe("posted");
+  });
+
+  it("releases posted content immediately while keeping the skeleton", async () => {
+    const { handler, drafts, ids } = await previewed();
+    const channel = makeChannel();
+    await clickButton(handler, ids.confirm, {
+      client: { user: { id: "bot1" }, channels: { fetch: vi.fn(async () => channel) } },
+    });
+    const skeleton = drafts.get("draft-1");
+    expect(skeleton?.state).toBe("posted");
+    expect(skeleton?.title).toBe("");
+    expect(skeleton?.body).toBe("");
+  });
+
+  it("binds the edit modal to its draft revision", async () => {
+    const { handler, ids } = await previewed();
+    const edit = await clickButton(handler, ids.edit);
+    const modal = edit.__modals[0] as { custom_id?: string };
+    expect(modal.custom_id).toBe("announce:modal:edit:draft-1");
+
+    // First bound submit creates draft-2 and supersedes draft-1.
+    const second = await submitModal(
+      handler,
+      { title: "改訂", body: "改訂本文" },
+      { customId: "announce:modal:edit:draft-1" },
+    );
+    const secondIds = buttonIdsFromPreview(second);
+    expect(secondIds.confirm).toBe(announceConfirmId("draft-2"));
+
+    // Re-submitting the same (now stale) edit modal must NOT create a
+    // draft-3 or kill draft-2.
+    const stale = await submitModal(
+      handler,
+      { title: "さらに改訂", body: "x" },
+      { customId: "announce:modal:edit:draft-1" },
+    );
+    expect(stale.__replies[0]?.content).toContain("更新");
+    expect(stale.__replies[0]?.components).toBeUndefined();
+    const channel = makeChannel();
+    const confirm = await clickButton(handler, secondIds.confirm, {
+      client: { user: { id: "bot1" }, channels: { fetch: vi.fn(async () => channel) } },
+    });
+    expect(confirm.__updates).toHaveLength(1);
+    expect(channel.send).toHaveBeenCalledTimes(1);
   });
 });
 

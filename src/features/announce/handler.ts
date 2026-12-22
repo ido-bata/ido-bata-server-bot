@@ -18,12 +18,15 @@ import {
   ANNOUNCE_FIELD_BODY,
   ANNOUNCE_FIELD_COLOR,
   ANNOUNCE_FIELD_TITLE,
+  ANNOUNCE_MODAL_EDIT_PREFIX,
   ANNOUNCE_MODAL_ID,
   announceCancelId,
   announceConfirmId,
   announceEditId,
   buildAnnounceModal,
+  parseAnnounceEditModalId,
 } from "./modal.js";
+import type { AnnounceAccessCheck } from "./permissions.js";
 
 type PermissionLike = { has: (permission: number | bigint) => boolean } | null | undefined;
 
@@ -62,7 +65,16 @@ type ChannelLike = {
 export type AnnounceHandlerDeps = {
   drafts?: AnnounceDraftStore;
   now?: () => number;
+  /**
+   * Fresh effective-permission check (executor posting rights +
+   * ManageMessages + bot posting rights) run at post-confirm time.
+   * Production wiring always provides it; tests may omit it.
+   */
+  checkAccess?: AnnounceAccessCheck;
 };
+
+type ResolvedDeps = Required<Pick<AnnounceHandlerDeps, "drafts" | "now">> &
+  Pick<AnnounceHandlerDeps, "checkAccess">;
 
 const V2_EPHEMERAL_FLAGS = COMPONENTS_V2_FLAG | MessageFlags.Ephemeral;
 
@@ -113,9 +125,13 @@ async function replyEphemeral(interaction: AnnounceInteraction, content: string)
 
 async function handleModalSubmit(
   interaction: AnnounceInteraction,
-  deps: Required<Pick<AnnounceHandlerDeps, "drafts" | "now">>,
+  deps: ResolvedDeps,
 ): Promise<void> {
-  if (interaction.customId !== ANNOUNCE_MODAL_ID) return;
+  const boundDraftId = parseAnnounceEditModalId(interaction.customId);
+  const isModal =
+    interaction.customId === ANNOUNCE_MODAL_ID ||
+    (boundDraftId !== null && interaction.customId.startsWith(ANNOUNCE_MODAL_EDIT_PREFIX));
+  if (!isModal) return;
   if (!isGuildInteraction(interaction)) {
     await replyEphemeral(interaction, "このコマンドはサーバー内でのみ使用できます。");
     return;
@@ -159,6 +175,24 @@ async function handleModalSubmit(
   } catch {
     await replyEphemeral(interaction, "アクセントカラーの値が不正です。");
     return;
+  }
+
+  // An edit modal is bound to the exact draft revision it was opened
+  // from. If that draft is gone, terminal, posting, expired, or bound to
+  // a different place/user, the submit is stale: reject it WITHOUT
+  // creating a draft, so it can never supersede a newer preview.
+  if (boundDraftId !== null) {
+    const bound = deps.drafts.get(boundDraftId);
+    if (
+      !bound ||
+      !isDraftActionable(bound, deps.now()) ||
+      bound.userId !== interaction.user.id ||
+      bound.guildId !== interaction.guildId ||
+      bound.channelId !== interaction.channelId
+    ) {
+      await replyEphemeral(interaction, "この編集対象のプレビューは既に更新されたか、無効です。");
+      return;
+    }
   }
 
   const draft = deps.drafts.create({
@@ -222,10 +256,7 @@ async function fetchPostableChannel(
   return { channel };
 }
 
-async function handleButton(
-  interaction: AnnounceInteraction,
-  deps: Required<Pick<AnnounceHandlerDeps, "drafts" | "now">>,
-): Promise<void> {
+async function handleButton(interaction: AnnounceInteraction, deps: ResolvedDeps): Promise<void> {
   const parsed = parseButtonCustomId(interaction.customId);
   if (!parsed) return;
   const { action, draftId } = parsed;
@@ -248,12 +279,32 @@ async function handleButton(
 
   if (action === "edit") {
     await interaction.showModal(
-      buildAnnounceModal({ title: draft.title, body: draft.body, color: draft.color }),
+      buildAnnounceModal({
+        title: draft.title,
+        body: draft.body,
+        color: draft.color,
+        draftId: draft.id,
+      }),
     );
     return;
   }
 
   if (action !== "confirm") return;
+
+  // Fresh permission resolution at confirm time: the preview may be old
+  // enough that the executor's posting rights, ManageMessages, or the
+  // bot's own send rights changed since the modal was submitted.
+  if (deps.checkAccess) {
+    const access = await deps.checkAccess({
+      guildId: draft.guildId,
+      channelId: draft.channelId,
+      userId: interaction.user.id,
+    });
+    if (!access.ok) {
+      await replyEphemeral(interaction, access.reason);
+      return;
+    }
+  }
 
   const target = await fetchPostableChannel(interaction, draft.channelId);
   if ("error" in target) {
@@ -261,16 +312,32 @@ async function handleButton(
     return;
   }
 
+  // Atomic preview→posting claim: a concurrent confirm, cancel, edit, or
+  // TTL expiry can no longer interleave with the public send. Only one
+  // claim can win, so at most one card is ever posted per draft.
+  const claimed = deps.drafts.claim(draft.id);
+  if (!claimed) {
+    await replyEphemeral(interaction, "この告知プレビューは投稿処理中か、無効です。");
+    return;
+  }
+
   let posted: { url?: string } | unknown;
   try {
     posted = await target.channel.send({
-      components: buildAnnounceCard(draft),
+      components: buildAnnounceCard(claimed),
       flags: COMPONENTS_V2_FLAG,
       allowedMentions: { parse: [] },
     });
   } catch (error) {
+    // Discord offers no send idempotency, so a thrown send is treated as
+    // "not confirmed posted": the draft reverts to preview so the user
+    // can retry, and the reply warns that the message may have landed.
+    deps.drafts.mark(draft.id, "preview");
     const reason = error instanceof Error ? error.message : String(error);
-    await replyEphemeral(interaction, `告知の投稿に失敗しました: ${reason}`);
+    await replyEphemeral(
+      interaction,
+      `告知の投稿に失敗しました（送信済みの可能性があります。チャンネルを確認してから再試行してください）: ${reason}`,
+    );
     return;
   }
 
@@ -288,9 +355,10 @@ async function handleButton(
 }
 
 export function createAnnounceHandler(deps: AnnounceHandlerDeps = {}) {
-  const resolvedDeps = {
+  const resolvedDeps: ResolvedDeps = {
     drafts: deps.drafts ?? createAnnounceDraftStore(),
     now: deps.now ?? (() => Date.now()),
+    checkAccess: deps.checkAccess,
   };
 
   return {
