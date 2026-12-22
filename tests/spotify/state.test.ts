@@ -19,6 +19,7 @@ function buildEntry(overrides: Partial<StoredNowPlaying> = {}): StoredNowPlaying
     displayName: "alice",
     track,
     embedMessageId: "msg-1",
+    cardPending: false,
     lastUpdatedAt: 1_700_000_000_000,
     ...overrides,
   };

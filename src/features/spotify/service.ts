@@ -1,16 +1,36 @@
-import type { Channel, Client, TextBasedChannel } from "discord.js";
-import { ChannelType, Events } from "discord.js";
+import type { Channel, Client, Message, TextBasedChannel } from "discord.js";
+import { ChannelType, DiscordAPIError, Events } from "discord.js";
 
 import { childFor, getRootLogger } from "../../lib/logger/index.js";
 import type { SpotifyActivityShape } from "./activity.js";
 import { isSpotifyConfigured, type SpotifyConfig } from "./config.js";
 import type { NowPlayingMessagePayload } from "./formatter.js";
-import { createSpotifyNowPlayingHandler, type NowPlayingHandlerResult } from "./handler.js";
+import {
+  createSpotifyNowPlayingHandler,
+  type NowPlayingCardEditResult,
+  type NowPlayingHandlerResult,
+} from "./handler.js";
 import { NowPlayingStore } from "./state.js";
 
 const logger = childFor(getRootLogger(), "spotify");
 
 const PRUNE_INTERVAL_MS = 60_000;
+
+/**
+ * Startup sweep bounds for the v0.3→v0.4 legacy-card migration. Only the
+ * most recent page of channel history is scanned, and only messages the
+ * bot itself authored are candidates, so the sweep can never touch user
+ * content or cards outside the visible recent window.
+ */
+const LEGACY_SWEEP_MESSAGE_LIMIT = 100;
+
+/**
+ * Pre-V2 now-playing cards were plain messages carrying a single embed
+ * titled "<name> は今これを聴いています" or "<name> は再生を停止しました".
+ * V2 cards carry no embeds at all, so an embed with either title suffix
+ * unambiguously identifies a legacy card.
+ */
+const LEGACY_CARD_TITLE = /は今これを聴いています$|は再生を停止しました$/;
 
 type EditableMessage = {
   edit: (content: NowPlayingMessagePayload) => Promise<unknown>;
@@ -60,16 +80,37 @@ async function resolveDmChannel(
   return dm;
 }
 
-function createSpotifyService(client: Client, config: SpotifyConfig): { stop: () => void } {
-  if (!isSpotifyConfigured(config)) {
-    logger.warn(
-      "Spotify now-playing is disabled. Set DISCORD_ENABLE_SPOTIFY=true and SPOTIFY_CHANNEL_ID (for public mode) to enable.",
-    );
-    return { stop: () => undefined };
+export type SpotifyCardOps = {
+  sendEmbed: (userId: string, payload: NowPlayingMessagePayload) => Promise<string | null>;
+  editEmbed: (
+    userId: string,
+    messageId: string,
+    payload: NowPlayingMessagePayload,
+  ) => Promise<NowPlayingCardEditResult>;
+  deleteEmbed: (userId: string, messageId: string) => Promise<void>;
+};
+
+/**
+ * Discord answers "unknown message" (10008) both when fetching and when
+ * editing a deleted card. That is the ONLY outcome that proves the old
+ * card is gone; every other failure stays `"unknown"` so the handler
+ * keeps tracking the possibly-surviving message instead of duplicating it.
+ */
+function isMissingMessageError(error: unknown): boolean {
+  if (error instanceof DiscordAPIError) {
+    return error.code === 10008;
   }
+  // Structural fallback: Discord's REST layer always reports unknown
+  // messages with code 10008, whether or not the error kept its class.
+  return (error as { code?: unknown } | null)?.code === 10008;
+}
 
-  const store = new NowPlayingStore(config.staleAfterMs);
-
+/**
+ * Channel-level card operations for the now-playing lifecycle. Exported
+ * separately from the service wiring so the missing/unknown classification
+ * and the legacy sweep are directly testable against fake Discord objects.
+ */
+export function createSpotifyCardOps(client: Client, config: SpotifyConfig): SpotifyCardOps {
   const sendEmbed = async (
     userId: string,
     payload: NowPlayingMessagePayload,
@@ -86,16 +127,26 @@ function createSpotifyService(client: Client, config: SpotifyConfig): { stop: ()
     userId: string,
     messageId: string,
     payload: NowPlayingMessagePayload,
-  ): Promise<void> => {
+  ): Promise<NowPlayingCardEditResult> => {
     const target = await resolveEmbedTarget(client, config, userId);
     if (!target) {
-      throw new Error(`No channel to edit Spotify embed for ${userId}`);
+      return "unknown";
     }
-    const fetched = await fetchMessage(target, messageId);
+    let fetched: EditableMessage | null;
+    try {
+      fetched = await fetchMessage(target, messageId);
+    } catch (error) {
+      return isMissingMessageError(error) ? "missing" : "unknown";
+    }
     if (!fetched) {
-      throw new Error(`Spotify embed message ${messageId} not found for ${userId}`);
+      return "missing";
     }
-    await fetched.edit(payload);
+    try {
+      await fetched.edit(payload);
+      return "ok";
+    } catch (error) {
+      return isMissingMessageError(error) ? "missing" : "unknown";
+    }
   };
 
   const deleteEmbed = async (userId: string, messageId: string): Promise<void> => {
@@ -103,19 +154,107 @@ function createSpotifyService(client: Client, config: SpotifyConfig): { stop: ()
     if (!target) {
       return;
     }
-    const fetched = await fetchMessage(target, messageId);
+    const fetched = await fetchMessage(target, messageId).catch(() => null);
     if (!fetched) {
       return;
     }
     await fetched.delete().catch(() => undefined);
   };
 
+  return { sendEmbed, editEmbed, deleteEmbed };
+}
+
+/**
+ * One-shot migration sweep for the v0.4.0 release cutover: state is
+ * process-local, so after a restart the bot no longer tracks pre-V2
+ * embed cards and they would stay in the channel forever. In public mode
+ * we delete the bot's own legacy now-playing messages found in the most
+ * recent `LEGACY_SWEEP_MESSAGE_LIMIT` messages of the configured channel.
+ *
+ * Contract and limits:
+ * - public visibility only; DM (`self`) legacy cards cannot be enumerated
+ *   safely and must be removed manually if desired;
+ * - only messages authored by this bot user are candidates;
+ * - only embed messages whose title matches the legacy now-playing
+ *   pattern are removed — V2 cards and unrelated bot messages survive;
+ * - messages older than the scanned window are left untouched.
+ *
+ * Returns the number of deleted messages.
+ */
+export async function sweepLegacyNowPlayingCards(
+  client: Client,
+  channelId: string,
+): Promise<number> {
+  const channel = await resolvePublicChannel(client, channelId);
+  const botId = client.user?.id;
+  if (!channel || !botId) {
+    return 0;
+  }
+  const messagesApi = (
+    channel as unknown as {
+      messages?: { fetch: (options: { limit: number }) => Promise<unknown> };
+    }
+  ).messages;
+  if (!messagesApi) {
+    return 0;
+  }
+  const fetched = (await messagesApi.fetch({
+    limit: LEGACY_SWEEP_MESSAGE_LIMIT,
+  })) as { values?: () => Iterable<Message> } | null;
+  if (!fetched?.values) {
+    return 0;
+  }
+  let removed = 0;
+  for (const message of fetched.values()) {
+    if (message.author.id !== botId) {
+      continue;
+    }
+    const isLegacy = message.embeds.some(
+      (embed) => typeof embed.title === "string" && LEGACY_CARD_TITLE.test(embed.title),
+    );
+    if (!isLegacy) {
+      continue;
+    }
+    const didDelete = await message
+      .delete()
+      .then(() => true)
+      .catch(() => false);
+    if (didDelete) {
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+function createSpotifyService(client: Client, config: SpotifyConfig): { stop: () => void } {
+  if (!isSpotifyConfigured(config)) {
+    logger.warn(
+      "Spotify now-playing is disabled. Set DISCORD_ENABLE_SPOTIFY=true and SPOTIFY_CHANNEL_ID (for public mode) to enable.",
+    );
+    return { stop: () => undefined };
+  }
+
+  const store = new NowPlayingStore(config.staleAfterMs);
+  const ops = createSpotifyCardOps(client, config);
+
   const handler = createSpotifyNowPlayingHandler({
     store,
-    sendEmbed: (userId, embed) => sendEmbed(userId, embed),
-    editEmbed,
-    deleteEmbed,
+    sendEmbed: (userId, payload) => ops.sendEmbed(userId, payload),
+    editEmbed: ops.editEmbed,
+    deleteEmbed: ops.deleteEmbed,
   });
+
+  if (config.visibility === "public" && config.embedChannelId) {
+    void sweepLegacyNowPlayingCards(client, config.embedChannelId)
+      .then((removed) => {
+        if (removed > 0) {
+          logger.info({ removed }, "removed legacy Spotify now-playing cards");
+        }
+      })
+      .catch((error: unknown) => {
+        logger.warn({ err: error }, "legacy Spotify card sweep failed");
+      });
+  }
 
   const onPresenceUpdate = (_oldPresence: unknown, newPresence: unknown): void => {
     void handler.onPresenceUpdate(mapPresenceUpdate(newPresence)).catch((error: unknown) => {
