@@ -1,6 +1,6 @@
 import type { RESTPostAPIChatInputApplicationCommandsJSONBody } from "discord.js";
+import { MessageFlags } from "discord-api-types/v10";
 import { describe, expect, it, vi } from "vitest";
-
 import type { TimekeeperConfig } from "../../src/features/timekeeper/config.js";
 import {
   resetTimekeeperRuntimeState,
@@ -18,6 +18,8 @@ import {
   timekeeperResume,
   timekeeperSkip,
 } from "../../src/features/timekeeper-commands/subcommands.js";
+import { COMPONENTS_V2_FLAG } from "../../src/lib/components/constants.js";
+import { collectComponentText } from "../lib/component-text.js";
 
 function fixedConfig(): TimekeeperConfig {
   return {
@@ -49,13 +51,29 @@ const ACTIVE_SNAPSHOT: TimekeeperSessionSnapshot = {
   activeSessionId: "session-active",
   pendingStartAt: null,
   paused: false,
+  currentPhaseLabel: "work-1",
 };
 
 const PAUSED_SNAPSHOT: TimekeeperSessionSnapshot = {
   activeSessionId: "session-active",
   pendingStartAt: null,
   paused: true,
+  currentPhaseLabel: "break-1",
 };
+
+const IDLE_SNAPSHOT: TimekeeperSessionSnapshot = {
+  activeSessionId: null,
+  pendingStartAt: null,
+  paused: false,
+  currentPhaseLabel: null,
+};
+
+function panelText(result: ReturnType<typeof timekeeperNext>): string {
+  if (!("components" in result)) {
+    throw new Error("expected a V2 panel result");
+  }
+  return collectComponentText(result.components).join("\n");
+}
 
 describe("timekeeper-next command", () => {
   it("reports the next daily start time and countdown in JST", () => {
@@ -65,13 +83,17 @@ describe("timekeeper-next command", () => {
       deps({
         now: () => now,
         timekeeperConfig: fixedConfig(),
+        getSnapshot: () => IDLE_SNAPSHOT,
       }),
     );
-    expect(result.ephemeral).toBe(true);
-    expect(result.content).toContain("21:00");
-    expect(result.content).toContain("あと 1時間0分");
-    expect(result.content).toContain("予定フェーズ数: 5");
-    expect(result.content).toContain("合計 100分");
+    expect("components" in result).toBe(true);
+    if (!("components" in result)) return;
+    expect(result.flags).toBe(COMPONENTS_V2_FLAG | MessageFlags.Ephemeral);
+    const text = panelText(result);
+    expect(text).toContain("21:00");
+    expect(text).toContain("あと 1時間0分");
+    expect(text).toContain("work-1");
+    expect(text).toContain("45分");
   });
 
   it("reports 'まもなく開始' when the next start is within the same minute", () => {
@@ -82,9 +104,10 @@ describe("timekeeper-next command", () => {
         now: () => now,
         computeNextStartAt: () => nextStart,
         timekeeperConfig: fixedConfig(),
+        getSnapshot: () => IDLE_SNAPSHOT,
       }),
     );
-    expect(result.content).toContain("まもなく開始");
+    expect(panelText(result)).toContain("まもなく開始");
   });
 
   it("uses the injected computeNextStartAt when supplied", () => {
@@ -93,23 +116,36 @@ describe("timekeeper-next command", () => {
       deps({
         now: () => new Date("2026-09-30T00:00:00Z"),
         computeNextStartAt: () => fakeStart,
+        getSnapshot: () => IDLE_SNAPSHOT,
       }),
     );
-    expect(result.content).toContain("21:00");
-    expect(result.content).toContain("10/01");
+    const text = panelText(result);
+    expect(text).toContain("21:00");
+    expect(text).toContain("10/01");
+  });
+
+  it("prefers the scheduler-published pendingStartAt over the computed start", () => {
+    const scheduled = new Date("2026-09-13T12:30:00Z"); // 21:30 JST
+    const result = timekeeperNext(
+      deps({
+        now: () => new Date("2026-09-13T11:00:00Z"),
+        getSnapshot: () => ({ ...IDLE_SNAPSHOT, pendingStartAt: scheduled }),
+      }),
+    );
+    expect(panelText(result)).toContain("21:30");
   });
 
   it("falls back to the imported timekeeperConfig when none is supplied", () => {
     const result = timekeeperNext(
       deps({
         now: () => new Date("2026-09-13T11:00:00Z"),
+        getSnapshot: () => IDLE_SNAPSHOT,
       }),
     );
-    expect(result.content).toContain("予定フェーズ数:");
-    expect(result.content).toContain("合計 ");
+    expect(panelText(result)).toContain("作業フェーズ");
   });
 
-  it("reports in-flight session id when the snapshot says so", () => {
+  it("renders the in-flight session state and phase from the snapshot", () => {
     resetTimekeeperRuntimeState();
     const result = timekeeperNext(
       deps({
@@ -117,10 +153,58 @@ describe("timekeeper-next command", () => {
         getSnapshot: () => ACTIVE_SNAPSHOT,
       }),
     );
-    // `timekeeperNext` re-validates via the live module state; the
-    // snapshot is consulted only in the reply content, so we still get
-    // a sensible "next session" message because no session is active.
-    expect(result.content).toBeDefined();
+    const text = panelText(result);
+    expect(text).toContain("セッション進行中");
+    expect(text).toContain("session-active");
+    expect(text).toContain("work-1");
+  });
+
+  it("marks the paused state on the panel", () => {
+    const result = timekeeperNext(
+      deps({
+        now: () => new Date(),
+        getSnapshot: () => PAUSED_SNAPSHOT,
+      }),
+    );
+    expect(panelText(result)).toContain("一時停止中");
+  });
+
+  it("omits the moderator overflow menu for non-moderators", () => {
+    const result = timekeeperNext(
+      deps({
+        now: () => new Date(),
+        getSnapshot: () => ACTIVE_SNAPSHOT,
+        hasModeratorRole: false,
+      }),
+    );
+    if (!("components" in result)) throw new Error("expected a V2 panel result");
+    const types = JSON.stringify(result.components);
+    expect(types).not.toContain('"type":25');
+  });
+
+  it("includes state-aware moderator menu items for moderators", () => {
+    const result = timekeeperNext(
+      deps({
+        now: () => new Date(),
+        getSnapshot: () => PAUSED_SNAPSHOT,
+      }),
+    );
+    if (!("components" in result)) throw new Error("expected a V2 panel result");
+    const serialized = JSON.stringify(result.components);
+    expect(serialized).toContain('"type":25');
+    expect(serialized).toContain("tkpanel:pause:session-active");
+    expect(serialized).toContain("tkpanel:resume:session-active");
+    expect(serialized).toContain("tkpanel:skip:session-active");
+    // Paused session: pause disabled, resume enabled. `disabled` serializes
+    // before `custom_id` inside each menu action item object.
+    const pauseItem = serialized.match(
+      /"disabled":(true|false)[^}]*"custom_id":"tkpanel:pause:session-active"/,
+    );
+    expect(pauseItem?.[1]).toBe("true");
+    const resumeItem = serialized.match(
+      /"disabled":(true|false)[^}]*"custom_id":"tkpanel:resume:session-active"/,
+    );
+    expect(resumeItem?.[1]).toBe("false");
   });
 });
 
@@ -200,14 +284,20 @@ describe("handler dispatch", () => {
     return { interaction, reply };
   }
 
-  it("replies to /timekeeper next with ephemeral JST content", async () => {
+  it("replies to /timekeeper next with an ephemeral V2 panel", async () => {
     resetTimekeeperRuntimeState();
     const { interaction, reply } = createInteractionHarness("next");
     const handler = createTimekeeperCommandHandler();
     await handler.handleInteraction(interaction);
     expect(reply).toHaveBeenCalledTimes(1);
-    expect(reply.mock.calls[0]?.[0]).toMatchObject({ ephemeral: true });
-    expect(reply.mock.calls[0]?.[0]?.content).toContain("次のセッション");
+    const sent = reply.mock.calls[0]?.[0] as {
+      components?: unknown[];
+      flags?: number;
+      content?: string;
+    };
+    expect(sent.flags).toBe(COMPONENTS_V2_FLAG | MessageFlags.Ephemeral);
+    expect(sent.content).toBeUndefined();
+    expect(collectComponentText(sent.components).join("\n")).toContain("次回セッション開始");
   });
 
   it("replies with an ephemeral error when no session is active", async () => {
