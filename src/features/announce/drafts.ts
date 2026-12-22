@@ -167,7 +167,7 @@ export function createAnnounceDraftStore(
     },
     claim(id) {
       const draft = drafts.get(id);
-      if (!draft || draft.state !== "preview" || now() >= draft.expiresAt) {
+      if (draft?.state !== "preview" || now() >= draft.expiresAt) {
         if (draft && isExpiredPreview(draft)) {
           terminate(draft, "superseded");
         }
