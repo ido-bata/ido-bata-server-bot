@@ -1,6 +1,7 @@
 import type { Client } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
 import type { BotConfig } from "../src/config.js";
+import { registerAnnounceHandlers } from "../src/features/announce/handler.js";
 import type { AnonymousChatService } from "../src/features/anonymous-chat/service.js";
 import { birthdayRoleConfig } from "../src/features/birthday-role/config.js";
 import { registerBirthdayRoleHandlers } from "../src/features/birthday-role/service.js";
@@ -165,6 +166,7 @@ function registerAllHandlers() {
     deps: { config: birthdayConfig, storage: createInMemoryBirthdayStorage() },
   });
   bindDiscordCalendarCommands(client, {} as CalendarService).bind();
+  registerAnnounceHandlers(client);
 
   return { client, listeners };
 }
@@ -195,7 +197,7 @@ describe("interaction routing across all registered handlers", () => {
   const { client, listeners } = registerAllHandlers();
 
   it("registers every InteractionCreate handler", () => {
-    expect(listeners).toHaveLength(8);
+    expect(listeners).toHaveLength(9);
   });
 
   const cases: Array<{

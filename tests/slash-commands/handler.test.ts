@@ -18,10 +18,12 @@ describe("slash command registry", () => {
       "help",
       "privacy",
       "anon",
+      "announce",
     ]);
     expect(registry.find("ping")?.name).toBe("ping");
     expect(registry.find("help")?.name).toBe("help");
     expect(registry.find("privacy")?.name).toBe("privacy");
+    expect(registry.find("announce")?.name).toBe("announce");
     expect(registry.find("nope")).toBeUndefined();
   });
 

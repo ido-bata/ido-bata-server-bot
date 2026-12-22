@@ -15,6 +15,7 @@ import type { ConsentService } from "./consent/service.js";
 import { createConsentService } from "./consent/service.js";
 import type { ReactionTarget } from "./consent/types.js";
 import { createDiscordClient } from "./discord-client.js";
+import { registerAnnounceHandlers } from "./features/announce/handler.js";
 import { readAnonymousChatConfig } from "./features/anonymous-chat/config.js";
 import { createDiscordAnonAdapters } from "./features/anonymous-chat/discord.js";
 import { createAnonymousChatService } from "./features/anonymous-chat/service.js";
@@ -462,6 +463,7 @@ async function main(): Promise<void> {
       "slash-commands": { state: "enabled" },
     },
   });
+  registerAnnounceHandlers(client);
   registerScheduledAnnouncements(client);
   registerMessageAuditHandlers(client, {
     config: messageAuditConfig,
