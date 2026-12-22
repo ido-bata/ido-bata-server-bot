@@ -1,6 +1,6 @@
 import { type Client, Events } from "discord.js";
 import type {
-  APIGuildMember,
+  APIInteractionGuildMember,
   APIInteractionResponseCallbackData,
   APIMessage,
   APIUser,
@@ -43,7 +43,7 @@ export type MenuActionItemInteractionData = {
   guild_id?: string;
   channel?: unknown;
   guild?: unknown;
-  member?: APIGuildMember;
+  member?: APIInteractionGuildMember;
   user?: APIUser;
   message?: APIMessage;
   app_permissions?: string;
@@ -84,7 +84,7 @@ export class MenuActionItemInteraction {
   readonly version: number;
   readonly channelId?: string;
   readonly guildId?: string;
-  readonly member?: APIGuildMember;
+  readonly member?: APIInteractionGuildMember;
   readonly user?: APIUser;
   readonly message?: APIMessage;
   readonly appPermissions?: string;

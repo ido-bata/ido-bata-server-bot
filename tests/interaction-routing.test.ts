@@ -239,7 +239,7 @@ describe("interaction routing across all registered handlers", () => {
       commandName: "/timekeeper",
       spec: { commandName: "timekeeper", subcommand: "next" },
       ownerName: "timekeeper-commands",
-      expectedContent: /次のセッション/,
+      expectedContent: /次回セッション/,
     },
     {
       commandName: "/poll",

@@ -1,23 +1,36 @@
+import type { APIMessageTopLevelComponent } from "discord-api-types/v10";
+import { MessageFlags } from "discord-api-types/v10";
+
+import { COMPONENTS_V2_FLAG } from "../../lib/components/constants.js";
 import { type TimekeeperConfig, timekeeperConfig } from "../timekeeper/config.js";
 import { getNextDailyStartAt } from "../timekeeper/schedule.js";
 import {
   getTimekeeperSessionSnapshot,
-  isTimekeeperSessionActive,
   pauseTimekeeperSession,
   requestTimekeeperSkip,
   resumeTimekeeperSession,
   type TimekeeperSessionSnapshot,
 } from "../timekeeper/service.js";
+import { buildSessionPanel } from "./panel.js";
 
 /**
  * Result of a `/timekeeper` subcommand. `ephemeral` is always true at the
  * Discord layer; we still mirror it on the result so test assertions can
  * spot a regression where someone flips it to a public reply.
+ *
+ * `next` renders the Components V2 session panel; the moderator subcommands
+ * keep plain ephemeral confirmations.
  */
-export type TimekeeperCommandResult = {
-  content: string;
-  ephemeral: true;
-};
+export type TimekeeperCommandResult =
+  | {
+      content: string;
+      ephemeral: true;
+    }
+  | {
+      components: APIMessageTopLevelComponent[];
+      embeds: [];
+      flags: number;
+    };
 
 export type TimekeeperCommandsDependencies = {
   /**
@@ -82,27 +95,25 @@ export class TimekeeperCommandError extends Error {
 export function timekeeperNext(deps: TimekeeperCommandsDependencies): TimekeeperCommandResult {
   const snapshot = readSnapshot(deps);
   const now = (deps.now ?? (() => new Date()))();
-
-  if (isTimekeeperSessionActive()) {
-    return {
-      ephemeral: true,
-      content: `次のセッションは進行中です (session id: ${snapshot.activeSessionId ?? "unknown"})。`,
-    };
-  }
-
   const config = deps.timekeeperConfig ?? defaultTimekeeperConfig;
-  const compute = deps.computeNextStartAt ?? ((value: Date) => getNextDailyStartAt(value));
-  const nextStartAt = compute(now);
-  const diffMs = nextStartAt.getTime() - now.getTime();
-  const countdown = formatCountdown(diffMs);
-  const jstLabel = formatJst(nextStartAt);
 
-  const phaseCount = config.phases.length;
-  const phaseSuffix = `\n予定フェーズ数: ${phaseCount} (合計 ${totalDurationMinutes(config)}分)`;
+  // The scheduler-published start wins when present; the pure resolver is
+  // the fallback for snapshots taken before the first schedule ran.
+  const nextStartAt = snapshot.activeSessionId
+    ? null
+    : (snapshot.pendingStartAt ??
+      (deps.computeNextStartAt ?? ((value: Date) => getNextDailyStartAt(value)))(now));
 
   return {
-    ephemeral: true,
-    content: `次のセッション開始: ${jstLabel} (あと ${countdown})${phaseSuffix}`,
+    components: buildSessionPanel({
+      snapshot,
+      nextStartAt,
+      now,
+      config,
+      canModerate: deps.hasModeratorRole,
+    }),
+    embeds: [],
+    flags: COMPONENTS_V2_FLAG | MessageFlags.Ephemeral,
   };
 }
 
@@ -192,32 +203,3 @@ export const timekeeperSubcommandHandlers = {
 } as const;
 
 export type TimekeeperSubcommandName = keyof typeof timekeeperSubcommandHandlers;
-
-function formatJst(date: Date): string {
-  return new Intl.DateTimeFormat("ja-JP", {
-    timeZone: "Asia/Tokyo",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(date);
-}
-
-function formatCountdown(diffMs: number): string {
-  if (diffMs <= 60_000) {
-    return "まもなく開始";
-  }
-  const totalMinutes = Math.floor(diffMs / 60_000);
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  if (hours > 0) {
-    return `${hours}時間${minutes}分`;
-  }
-  return `${minutes}分`;
-}
-
-function totalDurationMinutes(config: TimekeeperConfig): number {
-  return config.phases.reduce((total, phase) => total + phase.durationMinutes, 0);
-}
