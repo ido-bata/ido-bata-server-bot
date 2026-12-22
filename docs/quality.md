@@ -18,6 +18,8 @@ bun run biome                      # formatting + import sort
 
 Timekeeper voice changes additionally run `bun run smoke:stage` against the configured stage channel.
 
+Components V2 changes (anything under `src/lib/components/` or a feature rendering V2 payloads) additionally run `bun run smoke:components` against the dedicated test guild (`COMPONENTS_SMOKE_CHANNEL_ID`) — mock/serializer success alone is not operational verification for new component types, modal submits, or Menu Action Item interactions.
+
 ## Verification taxonomy applied to this repo
 
 | Level        | When it's required                                                              | Tool used here                              |

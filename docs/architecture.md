@@ -46,7 +46,7 @@ src/index.ts
   - `handler.ts` — `createSpotifyNowPlayingHandler(deps)` factory; DI seams (`sendEmbed` / `editEmbed` / `deleteEmbed` / `now`) so the lifecycle is unit-testable without Discord. `editEmbed` returns `ok | missing | unknown`: only a confirmed-missing card is replaced; `unknown` keeps the old id tracked and retries
   - `service.ts` — `registerSpotifyNowPlaying(client, config)` wires `Events.PresenceUpdate` + a 60 s `setInterval` prune; logs and no-ops if the feature is not configured. On startup in `public` mode it runs a bounded sweep (`sweepLegacyNowPlayingCards`) that deletes the bot's own pre-V2 embed cards from the most recent 100 messages of `SPOTIFY_CHANNEL_ID` — the release-cutover migration for cards orphaned by the in-memory state reset. DM (`self`) legacy cards cannot be enumerated and must be removed manually if desired
 - `src/scripts/audio-smoke.ts` — joins the configured voice channel, plays the first timeline clip, then exits
-- `src/scripts/audio-smoke.ts` — joins the configured voice channel, plays the first timeline clip, then exits
+- `src/scripts/components-smoke.ts` — posts a Components V2 smoke message (`bun run smoke:components`, needs `COMPONENTS_SMOKE_CHANNEL_ID`) and verifies real-API send / in-place edit / Color Picker modal submit / Menu Action Item receipt
 - `tests/` — vitest specs that mirror `src/` layout (`config.test.ts`, `timekeeper-timeline.test.ts`, `timekeeper-engagement.test.ts`, etc.)
 
 ## Persistence layer (`src/lib/storage/`)
