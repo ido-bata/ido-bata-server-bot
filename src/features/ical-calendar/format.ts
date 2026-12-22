@@ -1,6 +1,156 @@
+import { ButtonBuilder, ButtonStyle } from "discord.js";
+import type { APIMessageTopLevelComponent } from "discord-api-types/v10";
+
+import { actionRowComponent } from "../../lib/components/builders.js";
+import { buildCollapsiblePages } from "../../lib/components/reply.js";
 import type { CalendarEvent } from "./types.js";
 
 const JST_OFFSET_MS = 9 * 60 * 60_000;
+
+/** Events rendered per `/calendar list` page (collapsible max is 10). */
+export const CALENDAR_LIST_PAGE_SIZE = 10;
+
+/** Prefix for the prev/next page buttons on the ephemeral list reply. */
+export const CALENDAR_LIST_BUTTON_PREFIX = "calendar:list:";
+
+export function calendarListButtonId(direction: "prev" | "next", page: number): string {
+  return `${CALENDAR_LIST_BUTTON_PREFIX}${direction}:${page}`;
+}
+
+export function parseCalendarListButtonId(
+  customId: string,
+): { direction: "prev" | "next"; page: number } | null {
+  if (!customId.startsWith(CALENDAR_LIST_BUTTON_PREFIX)) return null;
+  const rest = customId.slice(CALENDAR_LIST_BUTTON_PREFIX.length);
+  const separator = rest.indexOf(":");
+  if (separator <= 0) return null;
+  const direction = rest.slice(0, separator);
+  const page = Number.parseInt(rest.slice(separator + 1), 10);
+  if ((direction !== "prev" && direction !== "next") || !Number.isInteger(page) || page < 0) {
+    return null;
+  }
+  return { direction, page };
+}
+
+const COLLAPSIBLE_LABEL_MAX = 100;
+const COLLAPSIBLE_DESCRIPTION_MAX = 100;
+/** Text Display content cap is 2000 chars; keep detail bodies well under it. */
+const EVENT_DETAIL_MAX = 1500;
+
+function truncate(text: string, length: number): string {
+  if (text.length <= length) {
+    return text;
+  }
+  return `${text.slice(0, length - 1)}…`;
+}
+
+function isOngoing(event: CalendarEvent, now: Date): boolean {
+  if (!event.endAt) return event.startAt.getTime() <= now.getTime();
+  return event.startAt.getTime() <= now.getTime() && now.getTime() < event.endAt.getTime();
+}
+
+function statusMarkers(event: CalendarEvent, now: Date): string[] {
+  const markers: string[] = [];
+  if (event.isAllDay) markers.push("終日");
+  if (isOngoing(event, now)) markers.push("開催中");
+  if (!event.isAllDay && !event.endAt) markers.push("終了時刻なし");
+  return markers;
+}
+
+function eventCollapsibleLabel(event: CalendarEvent): string {
+  const date = formatJstDate(event.startAt);
+  const time = event.isAllDay ? "終日" : formatJstTime(event.startAt);
+  return truncate(`${date} ${time} ${event.summary}`, COLLAPSIBLE_LABEL_MAX);
+}
+
+function eventCollapsibleDescription(
+  event: CalendarEvent,
+  sourceName: string,
+  now: Date,
+): string | undefined {
+  const markers = [...statusMarkers(event, now), sourceName];
+  const description = markers.join(" ・ ");
+  return description.length > 0 ? truncate(description, COLLAPSIBLE_DESCRIPTION_MAX) : undefined;
+}
+
+function eventDetailText(event: CalendarEvent, sourceName: string): string {
+  const lines = [
+    `カレンダー: ${sourceName}`,
+    `開始: ${formatJstDateTime(event.startAt)}${event.isAllDay ? "（終日）" : ""}`,
+  ];
+  if (event.endAt) {
+    lines.push(`終了: ${formatJstDateTime(event.endAt)}`);
+  }
+  if (event.location) {
+    lines.push(`場所: ${event.location}`);
+  }
+  if (event.description) {
+    lines.push(`説明: ${truncate(event.description, EVENT_DETAIL_MAX)}`);
+  }
+  lines.push(`イベントID: ${event.uid}`);
+  return lines.join("\n");
+}
+
+function listNavRow(page: number, totalPages: number): APIMessageTopLevelComponent {
+  return actionRowComponent([
+    new ButtonBuilder()
+      .setCustomId(calendarListButtonId("prev", page - 1))
+      .setLabel("前へ")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(page <= 0)
+      .toJSON(),
+    new ButtonBuilder()
+      .setCustomId(calendarListButtonId("next", page + 1))
+      .setLabel("次へ")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(page >= totalPages - 1)
+      .toJSON(),
+  ]);
+}
+
+/**
+ * Build the V2 components for one `/calendar list` page: a header, one
+ * collapsible item per event (max 10), and prev/next navigation when the
+ * result spans multiple pages.
+ */
+export function buildEventListComponents(
+  events: CalendarEvent[],
+  sourceNames: Map<string, string>,
+  page: number,
+  now: Date = new Date(),
+): APIMessageTopLevelComponent[] {
+  if (events.length === 0) {
+    return buildCollapsiblePages("予定されているイベントはありません。", [])[0] ?? [];
+  }
+
+  const totalPages = Math.max(1, Math.ceil(events.length / CALENDAR_LIST_PAGE_SIZE));
+  const safePage = Math.min(Math.max(0, page), totalPages - 1);
+  // Defensive sort: callers normally pass `listUpcomingEvents()` output,
+  // but the panel contract is start-time order regardless of input order.
+  const ordered = [...events].sort((a, b) => a.startAt.getTime() - b.startAt.getTime());
+  const pageEvents = ordered.slice(
+    safePage * CALENDAR_LIST_PAGE_SIZE,
+    (safePage + 1) * CALENDAR_LIST_PAGE_SIZE,
+  );
+
+  const header = `## 直近の予定（${safePage + 1}/${totalPages} ページ・全 ${events.length} 件）`;
+  const sections = pageEvents.map((event) => {
+    const sourceName = sourceNames.get(event.sourceId) ?? event.sourceId;
+    const description = eventCollapsibleDescription(event, sourceName, now);
+    return {
+      label: eventCollapsibleLabel(event),
+      ...(description !== undefined ? { description } : {}),
+      text: eventDetailText(event, sourceName),
+    };
+  });
+
+  const [firstPage] = buildCollapsiblePages(header, sections);
+  const components = [...(firstPage ?? [])];
+  if (totalPages > 1) {
+    components.push(listNavRow(safePage, totalPages));
+  }
+  return components;
+}
 
 export function listEventsMessage(
   events: CalendarEvent[],
@@ -79,13 +229,6 @@ function startOfDayJst(date: Date): number {
   const jst = new Date(date.getTime() + JST_OFFSET_MS);
   jst.setUTCHours(0, 0, 0, 0);
   return jst.getTime() - JST_OFFSET_MS;
-}
-
-function truncate(text: string, length: number): string {
-  if (text.length <= length) {
-    return text;
-  }
-  return `${text.slice(0, length)}…`;
 }
 
 export function sortByStart(events: CalendarEvent[]): CalendarEvent[] {
