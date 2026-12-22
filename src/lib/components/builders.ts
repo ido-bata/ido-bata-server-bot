@@ -4,8 +4,10 @@ import {
   type APICollapsibleItem,
   type APIColorPickerComponent,
   type APIComponentInCollapsibleItem,
+  type APIComponentInContainer,
   type APIComponentInLabel,
   type APIComponentInMessageActionRow,
+  type APIContainerComponent,
   type APILabelComponent,
   type APIMenuActionItemComponent,
   type APIMessageComponentEmoji,
@@ -347,5 +349,53 @@ export function labelComponent(input: LabelComponentInput): APILabelComponent {
     component: resolve(input.component),
   };
   if (input.description !== undefined) component.description = input.description;
+  return component;
+}
+
+// ---------------------------------------------------------------------------
+// Container (accent-colored card)
+// ---------------------------------------------------------------------------
+
+const CONTAINER_CHILD_TYPES: ReadonlySet<number> = new Set([
+  ComponentType.ActionRow,
+  ComponentType.Collapsible,
+  ComponentType.File,
+  ComponentType.MediaGallery,
+  ComponentType.Section,
+  ComponentType.Separator,
+  ComponentType.TextDisplay,
+]);
+
+export type ContainerComponentInput = {
+  /** Child components; must be container-legal types. */
+  components: readonly ApiJson<APIComponentInContainer>[];
+  /**
+   * Accent color as a 24-bit RGB integer (`0x000000`-`0xFFFFFF`). Omit
+   * for the container default; `0` (black) is a valid explicit color.
+   */
+  accentColor?: number;
+  /** Marks the container content as a spoiler. */
+  spoiler?: boolean;
+};
+
+export function containerComponent(input: ContainerComponentInput): APIContainerComponent {
+  if (input.components.length === 0) {
+    throw new RangeError("components-v2: a container requires at least one child component");
+  }
+  const children = input.components.map(resolve);
+  for (const child of children) {
+    if (!CONTAINER_CHILD_TYPES.has(child.type)) {
+      throw new TypeError(`components-v2: containers cannot host component type ${child.type}`);
+    }
+  }
+  const component: APIContainerComponent = {
+    type: ComponentType.Container,
+    components: children,
+  };
+  if (input.accentColor !== undefined) {
+    assertInRange(input.accentColor, COLOR_PICKER_MIN, COLOR_PICKER_MAX, "container accent color");
+    component.accent_color = input.accentColor;
+  }
+  if (input.spoiler !== undefined) component.spoiler = input.spoiler;
   return component;
 }

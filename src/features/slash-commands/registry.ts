@@ -1,3 +1,4 @@
+import { announceCommand } from "../announce/command.js";
 import { anonCommand } from "./anon.js";
 import { helpCommand } from "./help.js";
 import { pingCommand } from "./ping.js";
@@ -13,6 +14,7 @@ const defaultDefinitions: SlashCommandDefinition[] = [
   helpCommand,
   privacyCommand,
   anonCommand,
+  announceCommand,
 ];
 
 export function createSlashCommandRegistry(
