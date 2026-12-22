@@ -69,6 +69,7 @@ import {
 } from "./features/timekeeper-commands/deploy.js";
 import { registerTimekeeperCommandHandlers } from "./features/timekeeper-commands/handler.js";
 import { registerWelcomeHandlers } from "./features/welcome/handler.js";
+import { menuActionItemDispatcher } from "./lib/components/menu-action.js";
 import {
   childFor,
   createRootLogger,
@@ -428,6 +429,16 @@ async function main(): Promise<void> {
     },
   });
   publishAnonAuditState(anonService.auditState);
+  // Components V2 Menu Action Item (component_type 26) interactions are
+  // dropped by discord.js before `interactionCreate` fires; this wires the
+  // typed boundary that routes them to feature-owned `custom_id` prefixes.
+  menuActionItemDispatcher(client, {
+    onError: (error, interaction) =>
+      rootLogger.error(
+        { component: "components-v2", customId: interaction.customId, err: error },
+        "menu action item handler failed",
+      ),
+  });
   registerSlashCommandHandlers(client, {
     commandDeps: {
       privacy:
