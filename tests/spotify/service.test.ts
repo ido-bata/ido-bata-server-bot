@@ -42,11 +42,13 @@ function fakeChannel(options: {
   messages?: Map<string, FakeMessage>;
   fetchError?: Error;
   sendResult?: FakeMessage | null;
+  sendError?: Error;
 }) {
   const messages = options.messages ?? new Map<string, FakeMessage>();
-  const send = vi.fn(async () =>
-    options.sendResult === undefined ? fakeMessage("sent-1") : options.sendResult,
-  );
+  const send = vi.fn(async () => {
+    if (options.sendError) throw options.sendError;
+    return options.sendResult === undefined ? fakeMessage("sent-1") : options.sendResult;
+  });
   return {
     type: ChannelType.GuildText,
     isTextBased: () => true,
@@ -125,6 +127,92 @@ describe("createSpotifyCardOps edit classification", () => {
     const ops = createSpotifyCardOps(client, publicConfig);
 
     await expect(ops.editEmbed("user-1", "msg-1", {} as never)).resolves.toBe("unknown");
+  });
+});
+
+describe("createSpotifyCardOps send classification", () => {
+  const payload = { components: [] } as never;
+
+  it("returns sent with the message id when the channel accepts the card", async () => {
+    const channel = fakeChannel({});
+    const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
+
+    await expect(ops.sendEmbed("user-1", payload)).resolves.toEqual({
+      kind: "sent",
+      messageId: "sent-1",
+    });
+  });
+
+  it("returns unsent when no target channel can be resolved", async () => {
+    const client = {
+      user: { id: "bot-1" },
+      channels: { fetch: vi.fn(async () => null) },
+    } as unknown as Client;
+    const ops = createSpotifyCardOps(client, publicConfig);
+
+    await expect(ops.sendEmbed("user-1", payload)).resolves.toEqual({ kind: "unsent" });
+  });
+
+  it("returns unknown when the send throws — the card may exist untracked", async () => {
+    const channel = fakeChannel({ sendError: new Error("socket hangup") });
+    const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
+
+    await expect(ops.sendEmbed("user-1", payload)).resolves.toEqual({ kind: "unknown" });
+  });
+});
+
+describe("createSpotifyCardOps delete classification", () => {
+  it("returns ok when the tracked card deletes successfully", async () => {
+    const message = fakeMessage("msg-1");
+    const channel = fakeChannel({ messages: new Map([["msg-1", message]]) });
+    const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
+
+    await expect(ops.deleteEmbed("user-1", "msg-1")).resolves.toBe("ok");
+    expect(message.delete).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns missing when the fetch reports unknown message (10008)", async () => {
+    const channel = fakeChannel({ fetchError: missingMessageError() });
+    const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
+
+    await expect(ops.deleteEmbed("user-1", "gone")).resolves.toBe("missing");
+  });
+
+  it("returns unknown for transient fetch failures — the card may still exist", async () => {
+    const channel = fakeChannel({ fetchError: new Error("ECONNRESET") });
+    const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
+
+    await expect(ops.deleteEmbed("user-1", "msg-1")).resolves.toBe("unknown");
+  });
+
+  it("returns missing when the delete itself reports unknown message", async () => {
+    const message = fakeMessage("msg-1", {
+      delete: vi.fn(async () => Promise.reject(missingMessageError())),
+    });
+    const channel = fakeChannel({ messages: new Map([["msg-1", message]]) });
+    const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
+
+    await expect(ops.deleteEmbed("user-1", "msg-1")).resolves.toBe("missing");
+  });
+
+  it("returns unknown when the delete fails transiently", async () => {
+    const message = fakeMessage("msg-1", {
+      delete: vi.fn(async () => Promise.reject(new Error("rate limited"))),
+    });
+    const channel = fakeChannel({ messages: new Map([["msg-1", message]]) });
+    const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
+
+    await expect(ops.deleteEmbed("user-1", "msg-1")).resolves.toBe("unknown");
+  });
+
+  it("returns unknown when the channel cannot be resolved", async () => {
+    const client = {
+      user: { id: "bot-1" },
+      channels: { fetch: vi.fn(async () => null) },
+    } as unknown as Client;
+    const ops = createSpotifyCardOps(client, publicConfig);
+
+    await expect(ops.deleteEmbed("user-1", "msg-1")).resolves.toBe("unknown");
   });
 });
 

@@ -15,6 +15,23 @@ export type StoredNowPlaying = {
    * old card is never orphaned.
    */
   cardPending: boolean;
+  /**
+   * True while a stop/stale/withdrawal decided the listener is no longer
+   * playing but the Discord card delete has an UNKNOWN outcome — the
+   * message may still exist, so `embedMessageId` must be retained and the
+   * delete retried on later cleanup passes. Never set while the user is
+   * actively tracked; a new presence update with a track clears it by
+   * rewriting the same card in place.
+   */
+  stopping?: boolean;
+  /**
+   * True when the last card SEND had an unknown outcome and no message id
+   * was obtained. Discord may have created a card the bot cannot track,
+   * so automatic resend is suppressed to avoid posting a duplicate; the
+   * flag clears only when the entry is removed (stop/stale) or a later
+   * confirmed send/edit establishes a tracked reference.
+   */
+  sendUnknown?: boolean;
   lastUpdatedAt: number;
 };
 
