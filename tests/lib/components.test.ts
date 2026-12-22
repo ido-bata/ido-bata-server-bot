@@ -47,6 +47,13 @@ import {
   getColorPickerValue,
   type ModalFieldsLike,
 } from "../../src/lib/components/modal-fields.js";
+import {
+  buildCollapsiblePages,
+  measureTextChars,
+  replyV2Pages,
+  TEXT_DISPLAY_TOTAL_MAX,
+  type V2Section,
+} from "../../src/lib/components/reply.js";
 
 describe("components-v2 public contract", () => {
   it("exposes the V2 flag and documented limits", () => {
@@ -302,6 +309,121 @@ describe("countMessageComponents", () => {
     const components = Array.from({ length: 41 }, (_, i) => textDisplayComponent(`c${i}`));
     expect(countMessageComponents(components)).toBe(41);
     expect(() => assertMessageComponentLimit(components)).toThrow();
+  });
+});
+
+describe("buildCollapsiblePages", () => {
+  const section = (label: string, text: string): V2Section => ({ label, text });
+
+  it("returns a single header-only page when there are no sections", () => {
+    const pages = buildCollapsiblePages("hello", []);
+    expect(pages).toHaveLength(1);
+    expect(pages[0]).toHaveLength(1);
+    expect(pages[0]?.[0]).toMatchObject({ type: ComponentType.TextDisplay, content: "hello" });
+  });
+
+  it("puts the header on page 0 followed by collapsible sections", () => {
+    const pages = buildCollapsiblePages("header", [
+      section("one", "first"),
+      section("two", "second"),
+    ]);
+    expect(pages).toHaveLength(1);
+    expect(pages[0]?.[0]).toMatchObject({ type: ComponentType.TextDisplay, content: "header" });
+    const collapsible = pages[0]?.[1];
+    expect(collapsible).toMatchObject({ type: ComponentType.Collapsible });
+    const items = (collapsible as { items: { label: string }[] }).items;
+    expect(items.map((item) => item.label)).toEqual(["one", "two"]);
+  });
+
+  it("splits into multiple collapsibles past 10 items on one page", () => {
+    const sections = Array.from({ length: 12 }, (_, i) => section(`s${i}`, `body ${i}`));
+    const pages = buildCollapsiblePages("header", sections);
+    expect(pages).toHaveLength(1);
+    const collapsibles = pages[0]?.filter(
+      (component) => component.type === ComponentType.Collapsible,
+    );
+    expect(collapsibles).toHaveLength(2);
+    const first = collapsibles?.[0] as { items: unknown[] };
+    const second = collapsibles?.[1] as { items: unknown[] };
+    expect(first.items).toHaveLength(10);
+    expect(second.items).toHaveLength(2);
+  });
+
+  it("chunks oversized section text and labels the parts", () => {
+    const pages = buildCollapsiblePages("header", [section("big", `line\n${"x".repeat(3500)}`)]);
+    const collapsible = pages[0]?.[1] as { items: { label: string }[] };
+    const labels = collapsible.items.map((item) => item.label);
+    expect(labels.length).toBeGreaterThan(1);
+    expect(labels[0]).toBe("big (1/3)");
+    for (const page of pages) {
+      expect(measureTextChars(page)).toBeLessThanOrEqual(TEXT_DISPLAY_TOTAL_MAX);
+    }
+  });
+
+  it("paginates when sections exceed the 4000-char text budget", () => {
+    // Two ~3000-char sections cannot share a page with the header.
+    const pages = buildCollapsiblePages("header", [
+      section("a", "a".repeat(2900)),
+      section("b", "b".repeat(2900)),
+    ]);
+    expect(pages.length).toBeGreaterThanOrEqual(2);
+    expect(pages[0]?.[0]).toMatchObject({ content: "header" });
+    for (const page of pages) {
+      expect(measureTextChars(page)).toBeLessThanOrEqual(TEXT_DISPLAY_TOTAL_MAX);
+    }
+    // Page 0 reserves header chars; later pages start fresh.
+    const page0 = pages[0] ?? [];
+    const page1 = pages[1] ?? [];
+    expect(measureTextChars(page0)).toBeLessThanOrEqual(TEXT_DISPLAY_TOTAL_MAX);
+    expect(measureTextChars(page1)).toBeLessThanOrEqual(TEXT_DISPLAY_TOTAL_MAX);
+  });
+
+  it("throws when the pinned header alone exceeds the text budget", () => {
+    expect(() =>
+      buildCollapsiblePages("h".repeat(TEXT_DISPLAY_TOTAL_MAX + 1), [section("a", "x")]),
+    ).toThrow(RangeError);
+  });
+});
+
+describe("replyV2Pages", () => {
+  type Captured = { flags?: number; components?: readonly unknown[] };
+  function fakeInteraction() {
+    const replies: Captured[] = [];
+    const followUps: Captured[] = [];
+    return {
+      replies,
+      followUps,
+      interaction: {
+        reply: vi.fn(async (options: Captured) => {
+          replies.push(options);
+        }),
+        followUp: vi.fn(async (options: Captured) => {
+          followUps.push(options);
+        }),
+      },
+    };
+  }
+
+  it("replies once with the V2 flag for a single page", async () => {
+    const { interaction, replies, followUps } = fakeInteraction();
+    await replyV2Pages(interaction, buildCollapsiblePages("hi", []), { ephemeral: true });
+    expect(replies).toHaveLength(1);
+    expect(followUps).toHaveLength(0);
+    expect(replies[0]?.flags).toBe(COMPONENTS_V2_FLAG | 64);
+  });
+
+  it("sends overflow pages as ephemeral follow-ups", async () => {
+    const { interaction, replies, followUps } = fakeInteraction();
+    const pages = buildCollapsiblePages("header", [
+      { label: "a", text: "a".repeat(2900) },
+      { label: "b", text: "b".repeat(2900) },
+    ]);
+    await replyV2Pages(interaction, pages, { ephemeral: true });
+    expect(replies).toHaveLength(1);
+    expect(followUps).toHaveLength(pages.length - 1);
+    for (const call of followUps) {
+      expect(call.flags).toBe(COMPONENTS_V2_FLAG | 64);
+    }
   });
 });
 

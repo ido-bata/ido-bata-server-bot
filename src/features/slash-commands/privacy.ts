@@ -11,6 +11,7 @@ import type { ConsentScope } from "../../consent/scopes.js";
 import { DEFAULT_POLICY_VERSION } from "../../consent/scopes.js";
 import type { ConsentService } from "../../consent/service.js";
 import type { ConsentRecord } from "../../consent/types.js";
+import { buildCollapsiblePages, replyV2Pages, type V2Section } from "../../lib/components/reply.js";
 import { type ClearReport, clearUserData } from "../privacy/clear.js";
 import {
   type ConsumerBucket,
@@ -49,30 +50,26 @@ export type PrivacyCommandDeps = {
 
 type StatusSummary = {
   policyVersion: string;
+  serviceAvailable: boolean;
   active: ConsentScope[];
   revoked: ConsentScope[];
   notGranted: ConsentScope[];
   consumers: ConsumerEntry[];
 };
 
+type ReplyOptions = {
+  content?: string;
+  components?: readonly unknown[];
+  ephemeral?: boolean;
+  flags?: number;
+};
+
 type InteractionLike = {
   user: { id: string };
   isRepliable: () => boolean;
-  reply: (options: {
-    content?: string;
-    components?: ActionRowBuilder<ButtonBuilder>[];
-    ephemeral?: boolean;
-  }) => Promise<unknown>;
-  update: (options: {
-    content?: string;
-    components?: ActionRowBuilder<ButtonBuilder>[];
-    ephemeral?: boolean;
-  }) => Promise<unknown>;
-  followUp: (options: {
-    content?: string;
-    components?: ActionRowBuilder<ButtonBuilder>[];
-    ephemeral?: boolean;
-  }) => Promise<unknown>;
+  reply: (options: ReplyOptions) => Promise<unknown>;
+  update: (options: ReplyOptions) => Promise<unknown>;
+  followUp: (options: ReplyOptions) => Promise<unknown>;
 };
 
 type StatusInteraction = InteractionLike & {
@@ -149,10 +146,8 @@ async function handleStatus(
   deps: PrivacyCommandDeps,
 ): Promise<void> {
   const summary = await buildStatusSummary(interaction.user.id, deps.consentService);
-  await interaction.reply({
-    content: renderStatusMessage(summary),
-    ephemeral: true,
-  });
+  const pages = buildCollapsiblePages(renderStatusHeader(summary), renderStatusSections(summary));
+  await replyV2Pages(interaction, pages, { ephemeral: true });
 }
 
 async function handleDelete(
@@ -230,11 +225,10 @@ async function buildStatusSummary(
   if (!service) {
     return {
       policyVersion: DEFAULT_POLICY_VERSION,
+      serviceAvailable: false,
       active: [],
       revoked: [],
-      notGranted: consumers
-        .map((consumer) => consumer.scope)
-        .filter((scope): scope is ConsentScope => Boolean(scope)),
+      notGranted: [],
       consumers,
     };
   }
@@ -252,6 +246,7 @@ async function buildStatusSummary(
 
   return {
     policyVersion: DEFAULT_POLICY_VERSION,
+    serviceAvailable: true,
     active: allScopes.filter((s) => active.has(s)),
     revoked: allScopes.filter((s) => revoked.has(s)),
     notGranted,
@@ -259,28 +254,49 @@ async function buildStatusSummary(
   };
 }
 
-function renderStatusMessage(summary: StatusSummary): string {
+const BUCKET_SECTIONS: readonly { bucket: ConsumerBucket; label: string }[] = [
+  { bucket: "consent-gated", label: "consent-gated" },
+  { bucket: "operational", label: "operational" },
+  { bucket: "ephemeral", label: "ephemeral" },
+];
+
+function renderStatusHeader(summary: StatusSummary): string {
   const lines: string[] = [];
   lines.push(`**Privacy status** (policy: \`${summary.policyVersion}\`)`);
   lines.push("");
-  lines.push(`- 同意済み (active): ${formatScopes(summary.active)}`);
-  lines.push(`- 取消済み (revoked): ${formatScopes(summary.revoked)}`);
-  lines.push(`- 未付与 (not-granted): ${formatScopes(summary.notGranted)}`);
+  if (!summary.serviceAvailable) {
+    // An unreachable consent service must never be rendered as "not
+    // granted" — the states are unknown, not denied.
+    lines.push("- 同意状態: _利用不可 (consent service 未接続) — scope states unknown_");
+  } else {
+    lines.push(`- 同意済み (active): ${formatScopes(summary.active)}`);
+    lines.push(`- 取消済み (revoked): ${formatScopes(summary.revoked)}`);
+    lines.push(`- 未付与 (not-granted): ${formatScopes(summary.notGranted)}`);
+  }
   lines.push("");
   lines.push("**保存カテゴリ**");
-  for (const bucket of ["consent-gated", "operational", "ephemeral"] as ConsumerBucket[]) {
+  return lines.join("\n");
+}
+
+function renderStatusSections(summary: StatusSummary): V2Section[] {
+  const sections: V2Section[] = [];
+  for (const { bucket, label } of BUCKET_SECTIONS) {
     const entries = summary.consumers.filter((entry) => entry.bucket === bucket);
     if (entries.length === 0) {
       continue;
     }
-    lines.push(`- ${bucket}`);
-    for (const entry of entries) {
+    const lines = entries.map((entry) => {
       const scope = entry.scope ? ` (scope: \`${entry.scope}\`)` : "";
       const file = entry.dataFile ? ` — \`${entry.dataFile}\`` : "";
-      lines.push(`  - ${entry.label}${scope}${file}`);
-    }
+      return `- ${entry.label}${scope}${file}`;
+    });
+    sections.push({
+      label,
+      description: `${entries.length} consumers`,
+      text: lines.join("\n"),
+    });
   }
-  return lines.join("\n");
+  return sections;
 }
 
 function formatScopes(scopes: ConsentScope[]): string {
