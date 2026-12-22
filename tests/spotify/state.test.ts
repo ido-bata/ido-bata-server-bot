@@ -9,6 +9,7 @@ const track = {
   startedAtMs: 1_700_000_000_000,
   endsAtMs: 1_700_000_180_000,
   trackId: "4uLU6hMCjMI75M1A2tKUQC",
+  artworkUrl: "https://i.scdn.co/image/abc123",
 };
 
 function buildEntry(overrides: Partial<StoredNowPlaying> = {}): StoredNowPlaying {
@@ -70,13 +71,14 @@ describe("NowPlayingStore", () => {
     expect(store.size()).toBe(1);
   });
 
-  it("compares track identity by title, artist and track id", () => {
+  it("compares track identity by title, artist, track id and artwork", () => {
     const store = new NowPlayingStore(60_000);
     const entry = buildEntry();
     expect(store.isSameTrack(entry, { ...track })).toBe(true);
     expect(store.isSameTrack(entry, { ...track, title: "Together Forever" })).toBe(false);
     expect(store.isSameTrack(entry, { ...track, artist: "Different Artist" })).toBe(false);
     expect(store.isSameTrack(entry, { ...track, trackId: "different-id" })).toBe(false);
+    expect(store.isSameTrack(entry, { ...track, artworkUrl: null })).toBe(false);
   });
 
   it("clears all entries", () => {

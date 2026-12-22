@@ -1,38 +1,80 @@
+import { ComponentType, ThumbnailSize } from "discord-api-types/v10";
 import { describe, expect, it } from "vitest";
 
-import { formatNowPlayingEmbed, formatStoppedEmbed } from "../../src/features/spotify/formatter.js";
+import type { SpotifyTrack } from "../../src/features/spotify/activity.js";
+import { formatNowPlayingCard, formatStoppedEmbed } from "../../src/features/spotify/formatter.js";
+import { collectComponentText } from "../lib/component-text.js";
 
-const baseTrack = {
+const baseTrack: SpotifyTrack = {
   title: "Never Gonna Give You Up",
   artist: "Rick Astley",
   album: "Whenever You Need Somebody",
   startedAtMs: 1_700_000_000_000,
   endsAtMs: 1_700_000_180_000,
   trackId: "4uLU6hMCjMI75M1A2tKUQC",
+  artworkUrl: "https://i.scdn.co/image/abc123",
 };
 
 const listener = { userId: "user-1", displayName: "alice" };
 
-describe("spotify formatter", () => {
-  it("formats a now-playing embed with title, artist, album and track id", () => {
-    const embed = formatNowPlayingEmbed(baseTrack, listener);
-    expect(embed.title).toBe("alice は今これを聴いています");
-    expect(embed.description).toContain("**Never Gonna Give You Up**");
-    expect(embed.description).toContain("アーティスト: Rick Astley");
-    expect(embed.description).toContain("アルバム: Whenever You Need Somebody");
-    expect(embed.description).toContain("track id: 4uLU6hMCjMI75M1A2tKUQC");
+function cardComponents(track: SpotifyTrack) {
+  const payload = formatNowPlayingCard(track, listener);
+  if (!("components" in payload)) {
+    throw new Error("expected a V2 card payload");
+  }
+  return payload.components;
+}
+
+function cardText(track: SpotifyTrack): string {
+  return collectComponentText(cardComponents(track)).join("\n");
+}
+
+describe("formatNowPlayingCard", () => {
+  it("returns a V2 payload with the listener heading and linked track", () => {
+    const payload = formatNowPlayingCard(baseTrack, listener);
+    expect(payload).toMatchObject({ flags: 32768, embeds: [] });
+    const text = cardText(baseTrack);
+    expect(text).toContain("alice");
+    expect(text).toContain("は今これを聴いています");
+    expect(text).toContain("Never Gonna Give You Up");
+    expect(text).toContain("Rick Astley");
+    expect(text).toContain("Whenever You Need Somebody");
+    expect(text).toContain("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC");
   });
 
-  it("omits album when null", () => {
-    const embed = formatNowPlayingEmbed({ ...baseTrack, album: null }, listener);
-    expect(embed.description).not.toContain("アルバム:");
+  it("renders album art as a Medium Responsive section thumbnail", () => {
+    const components = cardComponents(baseTrack);
+    const section = components.find((c) => c.type === ComponentType.Section) as
+      | { accessory?: { type: number; size?: number; media?: { url?: string } } }
+      | undefined;
+    expect(section).toBeDefined();
+    expect(section?.accessory?.type).toBe(ComponentType.Thumbnail);
+    expect(section?.accessory?.size).toBe(ThumbnailSize.MediumResponsive);
+    expect(section?.accessory?.media?.url).toBe("https://i.scdn.co/image/abc123");
   });
 
-  it("omits track id when null", () => {
-    const embed = formatNowPlayingEmbed({ ...baseTrack, trackId: null }, listener);
-    expect(embed.description).not.toContain("track id:");
+  it("renders an image-less card when artwork is unavailable", () => {
+    const components = cardComponents({ ...baseTrack, artworkUrl: null });
+    expect(components.some((c) => c.type === ComponentType.Section)).toBe(false);
+    expect(components.every((c) => c.type === ComponentType.TextDisplay)).toBe(true);
+    expect(cardText({ ...baseTrack, artworkUrl: null })).toContain("Never Gonna Give You Up");
   });
 
+  it("omits the Spotify link for missing or invalid track ids", () => {
+    for (const trackId of [null, "track-1", "4uLU6hMCjMI75M1A2tKUQC-extra"]) {
+      const text = cardText({ ...baseTrack, trackId });
+      expect(text).not.toContain("open.spotify.com");
+      expect(text).toContain("**Never Gonna Give You Up**");
+    }
+  });
+
+  it("omits the album line when album is null", () => {
+    const text = cardText({ ...baseTrack, album: null });
+    expect(text).not.toContain("Whenever You Need Somebody");
+  });
+});
+
+describe("formatStoppedEmbed", () => {
   it("formats a stopped embed for the ended reason", () => {
     const embed = formatStoppedEmbed(listener, "ended");
     expect(embed.title).toBe("alice は再生を停止しました");

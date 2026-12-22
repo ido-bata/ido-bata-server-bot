@@ -1,9 +1,9 @@
 import type { SpotifyActivityShape, SpotifyTrack } from "./activity.js";
 import { parseSpotifyActivity } from "./activity.js";
 import {
-  formatNowPlayingEmbed,
-  type NowPlayingEmbedContent,
+  formatNowPlayingCard,
   type NowPlayingListener,
+  type NowPlayingMessagePayload,
   type StopReason,
 } from "./formatter.js";
 import type { NowPlayingStore, StoredNowPlaying } from "./state.js";
@@ -17,14 +17,14 @@ export type PresenceUpdateInput = {
 
 type SendEmbedFn = (
   userId: string,
-  embed: NowPlayingEmbedContent,
+  payload: NowPlayingMessagePayload,
   target: NowPlayingListener,
 ) => Promise<string | null>;
 
 type EditEmbedFn = (
   userId: string,
   messageId: string,
-  embed: NowPlayingEmbedContent,
+  payload: NowPlayingMessagePayload,
 ) => Promise<void>;
 
 type DeleteEmbedFn = (userId: string, messageId: string) => Promise<void>;
@@ -81,17 +81,17 @@ export function createSpotifyNowPlayingHandler(
     }
 
     let embedMessageId: string | null = existing?.embedMessageId ?? null;
-    const embed = formatNowPlayingEmbed(track, listener);
+    const payload = formatNowPlayingCard(track, listener);
 
     if (embedMessageId && editEmbed) {
       try {
-        await editEmbed(input.userId, embedMessageId, embed);
+        await editEmbed(input.userId, embedMessageId, payload);
       } catch {
         embedMessageId = null;
       }
     }
     if (!embedMessageId && sendEmbed) {
-      embedMessageId = await sendEmbed(input.userId, embed, listener);
+      embedMessageId = await sendEmbed(input.userId, payload, listener);
     }
 
     const entry: StoredNowPlaying = {

@@ -55,6 +55,10 @@ describe("spotify now-playing handler", () => {
     expect(editEmbed).not.toHaveBeenCalled();
     expect(deleteEmbed).not.toHaveBeenCalled();
     expect(store.get("user-1")?.embedMessageId).toBe("msg-1");
+    // The sent payload is the V2 card, not a legacy embed.
+    const payload = (sendEmbed.mock.calls[0] as unknown[])?.[1] as Record<string, unknown>;
+    expect(payload).toMatchObject({ flags: 32768, embeds: [] });
+    expect(Array.isArray(payload.components)).toBe(true);
   });
 
   it("refreshes the entry timestamp when the same track is reported again", async () => {
@@ -133,6 +137,41 @@ describe("spotify now-playing handler", () => {
     expect(result.kind).toBe("started");
     if (result.kind !== "started") return;
     expect(result.entry.embedMessageId).toBeNull();
+  });
+
+  it("edits the existing message in place when the track changes", async () => {
+    const sendEmbed = vi.fn(async () => "msg-1");
+    const editEmbed = vi.fn(async () => undefined);
+    const deleteEmbed = vi.fn();
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({
+      store,
+      sendEmbed,
+      editEmbed,
+      deleteEmbed,
+    });
+
+    await handler.onPresenceUpdate(presence());
+    const result = await handler.onPresenceUpdate(
+      presence({
+        activities: [spotifyActivity({ title: "Together Forever", artist: "Rick Astley" })],
+      }),
+    );
+
+    expect(result.kind).toBe("started");
+    expect(editEmbed).toHaveBeenCalledTimes(1);
+    expect(editEmbed).toHaveBeenCalledWith(
+      "user-1",
+      "msg-1",
+      expect.objectContaining({ flags: 32768, embeds: [] }),
+    );
+    // The edit carries components so a legacy embed message is replaced,
+    // not left alongside a duplicate card.
+    const payload = (editEmbed.mock.calls[0] as unknown[])?.[2] as {
+      components?: unknown[];
+    };
+    expect(Array.isArray(payload.components)).toBe(true);
+    expect(sendEmbed).toHaveBeenCalledTimes(1);
   });
 
   it("falls back to sendEmbed when editEmbed throws", async () => {
