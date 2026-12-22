@@ -34,7 +34,7 @@ function presence(overrides: Partial<PresenceUpdateInput> = {}): PresenceUpdateI
 describe("spotify now-playing handler", () => {
   it("starts a new entry and sends an embed when Spotify is detected", async () => {
     const sendEmbed = vi.fn(async () => "msg-1");
-    const editEmbed = vi.fn();
+    const editEmbed = vi.fn(async () => "ok" as const);
     const deleteEmbed = vi.fn();
     const store = new NowPlayingStore(60_000);
     const handler = createSpotifyNowPlayingHandler({
@@ -63,7 +63,7 @@ describe("spotify now-playing handler", () => {
 
   it("refreshes the entry timestamp when the same track is reported again", async () => {
     const sendEmbed = vi.fn(async () => "msg-1");
-    const editEmbed = vi.fn(async () => undefined);
+    const editEmbed = vi.fn(async () => "ok" as const);
     const deleteEmbed = vi.fn();
     const store = new NowPlayingStore(60_000);
     let currentTime = 1_000;
@@ -87,7 +87,7 @@ describe("spotify now-playing handler", () => {
 
   it("removes the entry and deletes the embed when Spotify stops", async () => {
     const sendEmbed = vi.fn(async () => "msg-1");
-    const editEmbed = vi.fn();
+    const editEmbed = vi.fn(async () => "ok" as const);
     const deleteEmbed = vi.fn(async () => undefined);
     const store = new NowPlayingStore(60_000);
     const handler = createSpotifyNowPlayingHandler({
@@ -111,7 +111,7 @@ describe("spotify now-playing handler", () => {
 
   it("returns none when there is no Spotify activity and no prior entry", async () => {
     const sendEmbed = vi.fn();
-    const editEmbed = vi.fn();
+    const editEmbed = vi.fn(async () => "ok" as const);
     const deleteEmbed = vi.fn();
     const store = new NowPlayingStore(60_000);
     const handler = createSpotifyNowPlayingHandler({
@@ -141,7 +141,7 @@ describe("spotify now-playing handler", () => {
 
   it("edits the existing message in place when the track changes", async () => {
     const sendEmbed = vi.fn(async () => "msg-1");
-    const editEmbed = vi.fn(async () => undefined);
+    const editEmbed = vi.fn(async () => "ok" as const);
     const deleteEmbed = vi.fn();
     const store = new NowPlayingStore(60_000);
     const handler = createSpotifyNowPlayingHandler({
@@ -174,16 +174,19 @@ describe("spotify now-playing handler", () => {
     expect(sendEmbed).toHaveBeenCalledTimes(1);
   });
 
-  it("falls back to sendEmbed when editEmbed throws", async () => {
-    const sendEmbed = vi.fn(async () => "msg-2");
-    const editEmbed = vi.fn(async () => {
-      throw new Error("message gone");
-    });
+  it("replaces the card only when editEmbed reports the old message missing", async () => {
+    const sendEmbed = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce("msg-1")
+      .mockResolvedValue("msg-2");
+    const editEmbed = vi.fn(async () => "missing" as const);
+    const deleteEmbed = vi.fn(async () => undefined);
     const store = new NowPlayingStore(60_000);
     const handler = createSpotifyNowPlayingHandler({
       store,
       sendEmbed,
       editEmbed,
+      deleteEmbed,
     });
 
     await handler.onPresenceUpdate(presence());
@@ -196,6 +199,100 @@ describe("spotify now-playing handler", () => {
     expect(result.kind).toBe("started");
     expect(sendEmbed).toHaveBeenCalledTimes(2);
     expect(store.get("user-1")?.embedMessageId).toBe("msg-2");
+    expect(store.get("user-1")?.cardPending).toBe(false);
+  });
+
+  it("keeps tracking the old card and skips sendEmbed when editEmbed reports unknown", async () => {
+    const sendEmbed = vi.fn(async () => "msg-1");
+    const editEmbed = vi.fn(async () => "unknown" as const);
+    const deleteEmbed = vi.fn(async () => undefined);
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({
+      store,
+      sendEmbed,
+      editEmbed,
+      deleteEmbed,
+    });
+
+    await handler.onPresenceUpdate(presence());
+    const result = await handler.onPresenceUpdate(
+      presence({
+        activities: [spotifyActivity({ title: "Together Forever" })],
+      }),
+    );
+
+    expect(result.kind).toBe("started");
+    // No duplicate card: the possibly-surviving old message keeps being
+    // tracked so stop/stale cleanup can still reach it.
+    expect(sendEmbed).toHaveBeenCalledTimes(1);
+    const entry = store.get("user-1");
+    expect(entry?.embedMessageId).toBe("msg-1");
+    expect(entry?.cardPending).toBe(true);
+
+    // Stopping while pending still deletes the tracked (old) card.
+    const stopped = await handler.stopFor("user-1", "ended");
+    expect(stopped?.kind).toBe("removed");
+    expect(deleteEmbed).toHaveBeenCalledWith("user-1", "msg-1");
+    expect(deleteEmbed).not.toHaveBeenCalledWith("user-1", "msg-2");
+  });
+
+  it("treats a thrown editEmbed as unknown and retries on the next update", async () => {
+    const sendEmbed = vi.fn(async () => "msg-1");
+    const editEmbed = vi
+      .fn<() => Promise<"ok" | "missing" | "unknown">>()
+      .mockRejectedValueOnce(new Error("socket hangup"))
+      .mockResolvedValueOnce("ok");
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({
+      store,
+      sendEmbed,
+      editEmbed,
+    });
+
+    await handler.onPresenceUpdate(presence());
+    await handler.onPresenceUpdate(
+      presence({ activities: [spotifyActivity({ title: "Together Forever" })] }),
+    );
+    expect(store.get("user-1")?.cardPending).toBe(true);
+    expect(sendEmbed).toHaveBeenCalledTimes(1);
+
+    // Same track again: cardPending bypasses the fast path and retries.
+    const retry = await handler.onPresenceUpdate(
+      presence({ activities: [spotifyActivity({ title: "Together Forever" })] }),
+    );
+    expect(retry.kind).toBe("started");
+    expect(editEmbed).toHaveBeenCalledTimes(2);
+    expect(store.get("user-1")?.cardPending).toBe(false);
+    expect(sendEmbed).toHaveBeenCalledTimes(1);
+  });
+
+  it("prunes a pending card through its tracked old message id", async () => {
+    const sendEmbed = vi.fn(async () => "msg-1");
+    const editEmbed = vi.fn(async () => "unknown" as const);
+    const deleteEmbed = vi.fn(async () => undefined);
+    const store = new NowPlayingStore(1_000);
+    let currentTime = 1_000;
+    const handler = createSpotifyNowPlayingHandler({
+      store,
+      sendEmbed,
+      editEmbed,
+      deleteEmbed,
+      now: () => currentTime,
+    });
+
+    await handler.onPresenceUpdate(presence());
+    await handler.onPresenceUpdate(
+      presence({ activities: [spotifyActivity({ title: "Together Forever" })] }),
+    );
+    expect(store.get("user-1")?.cardPending).toBe(true);
+
+    currentTime = 5_000;
+    const results = await handler.pruneStale();
+
+    expect(results).toHaveLength(1);
+    expect(deleteEmbed).toHaveBeenCalledWith("user-1", "msg-1");
+    expect(sendEmbed).toHaveBeenCalledTimes(1);
+    expect(store.size()).toBe(0);
   });
 
   it("prunes stale entries and reports them", async () => {

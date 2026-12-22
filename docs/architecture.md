@@ -41,10 +41,10 @@ src/index.ts
 - `src/features/spotify/` — opt-in Now Playing display. Submodules:
   - `config.ts` — env-driven (`DISCORD_ENABLE_SPOTIFY`, `SPOTIFY_VISIBILITY`, `SPOTIFY_CHANNEL_ID`, `SPOTIFY_STALE_AFTER_MS`); `visibility: "self"` DMs the listener, `"public"` posts into a configured channel
   - `activity.ts` — `parseSpotifyActivity`, `isSpotifyActivity`; identifies the Spotify `Listening` activity regardless of whether Discord labels it by `name` or `applicationId`
-  - `formatter.ts` — `formatNowPlayingEmbed`, `formatStoppedEmbed`; pure functions producing the embed title/description shown in Discord
-  - `state.ts` — `NowPlayingStore` keeps per-listener `{track, embedMessageId, lastUpdatedAt}` and prunes stale entries on demand
-  - `handler.ts` — `createSpotifyNowPlayingHandler(deps)` factory; DI seams (`sendEmbed` / `editEmbed` / `deleteEmbed` / `now`) so the lifecycle is unit-testable without Discord
-  - `service.ts` — `registerSpotifyNowPlaying(client, config)` wires `Events.PresenceUpdate` + a 60 s `setInterval` prune; logs and no-ops if the feature is not configured
+  - `formatter.ts` — `formatNowPlayingCard`, `formatStoppedEmbed`; pure functions producing the Components V2 card / stopped embed shown in Discord
+  - `state.ts` — `NowPlayingStore` keeps per-listener `{track, embedMessageId, cardPending, lastUpdatedAt}` and prunes stale entries on demand. `cardPending` marks a card whose last write had an unknown outcome (or was never placed): presence updates keep retrying the write instead of taking the same-track fast path, and stop/stale cleanup still targets `embedMessageId` so a surviving old card is never orphaned
+  - `handler.ts` — `createSpotifyNowPlayingHandler(deps)` factory; DI seams (`sendEmbed` / `editEmbed` / `deleteEmbed` / `now`) so the lifecycle is unit-testable without Discord. `editEmbed` returns `ok | missing | unknown`: only a confirmed-missing card is replaced; `unknown` keeps the old id tracked and retries
+  - `service.ts` — `registerSpotifyNowPlaying(client, config)` wires `Events.PresenceUpdate` + a 60 s `setInterval` prune; logs and no-ops if the feature is not configured. On startup in `public` mode it runs a bounded sweep (`sweepLegacyNowPlayingCards`) that deletes the bot's own pre-V2 embed cards from the most recent 100 messages of `SPOTIFY_CHANNEL_ID` — the release-cutover migration for cards orphaned by the in-memory state reset. DM (`self`) legacy cards cannot be enumerated and must be removed manually if desired
 - `src/scripts/audio-smoke.ts` — joins the configured voice channel, plays the first timeline clip, then exits
 - `src/scripts/audio-smoke.ts` — joins the configured voice channel, plays the first timeline clip, then exits
 - `tests/` — vitest specs that mirror `src/` layout (`config.test.ts`, `timekeeper-timeline.test.ts`, `timekeeper-engagement.test.ts`, etc.)

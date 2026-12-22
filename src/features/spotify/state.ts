@@ -6,6 +6,15 @@ export type StoredNowPlaying = {
   displayName: string;
   track: SpotifyTrack;
   embedMessageId: string | null;
+  /**
+   * True while the tracked Discord card is known (or suspected) to NOT
+   * reflect `track`: the last edit failed with an unknown outcome, or no
+   * card message could be placed at all. While set, presence updates keep
+   * retrying the card write instead of taking the same-track fast path,
+   * and stop/stale cleanup still targets `embedMessageId` so a surviving
+   * old card is never orphaned.
+   */
+  cardPending: boolean;
   lastUpdatedAt: number;
 };
 
