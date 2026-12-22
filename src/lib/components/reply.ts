@@ -2,7 +2,7 @@ import type { APICollapsibleItem, APIMessageTopLevelComponent } from "discord-ap
 import { MessageFlags } from "discord-api-types/v10";
 
 import { collapsibleComponent, collapsibleItem, textDisplayComponent } from "./builders.js";
-import { COMPONENTS_V2_FLAG } from "./constants.js";
+import { COLLAPSIBLE_ITEM_LABEL_MAX, COMPONENTS_V2_FLAG } from "./constants.js";
 import { assertMessageComponentLimit } from "./count.js";
 
 /**
@@ -85,16 +85,30 @@ function chunkText(text: string, budget: number): string[] {
   return chunks.length > 0 ? chunks : [""];
 }
 
-function sectionToItems(section: V2Section): APICollapsibleItem[] {
+/**
+ * Expand one section into its collapsible items, splitting oversized
+ * bodies into `(i/n)` chunks. Exported so feature paginators (e.g. the
+ * calendar list) can plan pages at event granularity using the exact
+ * same itemization the renderer uses.
+ */
+export function sectionToItems(section: V2Section): APICollapsibleItem[] {
   const chunks = chunkText(section.text, SECTION_TEXT_BUDGET);
   const multi = chunks.length > 1;
-  return chunks.map((chunk, index) =>
-    collapsibleItem({
-      label: multi ? `${section.label} (${index + 1}/${chunks.length})` : section.label,
+  return chunks.map((chunk, index) => {
+    const suffix = multi ? ` (${index + 1}/${chunks.length})` : "";
+    // The `(i/n)` suffix must fit inside the 100-char label cap together
+    // with the base label, so the base is truncated to make room.
+    const maxBase = COLLAPSIBLE_ITEM_LABEL_MAX - suffix.length;
+    const base =
+      section.label.length > maxBase
+        ? `${section.label.slice(0, Math.max(0, maxBase - 1))}…`
+        : section.label;
+    return collapsibleItem({
+      label: `${base}${suffix}`,
       ...(section.description !== undefined ? { description: section.description } : {}),
       components: [textDisplayComponent(chunk)],
-    }),
-  );
+    });
+  });
 }
 
 /**

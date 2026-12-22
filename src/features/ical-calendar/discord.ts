@@ -6,9 +6,9 @@ import { MessageFlags } from "discord-api-types/v10";
 import { COMPONENTS_V2_FLAG } from "../../lib/components/constants.js";
 import { childFor, getRootLogger } from "../../lib/logger/index.js";
 import {
+  buildCalendarListPages,
   buildEventListComponents,
   CALENDAR_LIST_BUTTON_PREFIX,
-  CALENDAR_LIST_PAGE_SIZE,
   parseCalendarListButtonId,
 } from "./format.js";
 import type { CalendarService } from "./service.js";
@@ -132,13 +132,12 @@ export function bindDiscordCalendarCommands(
               return;
             }
             // The custom_id already encodes the target page; clamp it so a
-            // stale button can never render an out-of-range page.
-            const totalPages = Math.ceil(events.length / CALENDAR_LIST_PAGE_SIZE);
-            const target = Math.min(Math.max(0, parsed.page), totalPages - 1);
-            const payload = listPayload(service, target);
-            if ("components" in payload) {
-              await replyable.update?.({ components: payload.components });
-            }
+            // stale button can never render an out-of-range page. Page
+            // count comes from the same planner that renders the pages so
+            // budget-split pages are counted correctly.
+            const pages = buildCalendarListPages(events, service.buildSourceNameMap());
+            const target = Math.min(Math.max(0, parsed.page), pages.length - 1);
+            await replyable.update?.({ components: pages[target] ?? [] });
             return;
           }
 

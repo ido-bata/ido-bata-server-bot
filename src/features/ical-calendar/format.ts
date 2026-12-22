@@ -1,8 +1,18 @@
 import { ButtonBuilder, ButtonStyle } from "discord.js";
-import type { APIMessageTopLevelComponent } from "discord-api-types/v10";
+import type { APICollapsibleItem, APIMessageTopLevelComponent } from "discord-api-types/v10";
 
-import { actionRowComponent } from "../../lib/components/builders.js";
-import { buildCollapsiblePages } from "../../lib/components/reply.js";
+import {
+  actionRowComponent,
+  collapsibleComponent,
+  textDisplayComponent,
+} from "../../lib/components/builders.js";
+import { assertMessageComponentLimit } from "../../lib/components/count.js";
+import {
+  measureTextChars,
+  sectionToItems,
+  TEXT_DISPLAY_TOTAL_MAX,
+  type V2Section,
+} from "../../lib/components/reply.js";
 import type { CalendarEvent } from "./types.js";
 
 const JST_OFFSET_MS = 9 * 60 * 60_000;
@@ -34,8 +44,20 @@ export function parseCalendarListButtonId(
 
 const COLLAPSIBLE_LABEL_MAX = 100;
 const COLLAPSIBLE_DESCRIPTION_MAX = 100;
-/** Text Display content cap is 2000 chars; keep detail bodies well under it. */
-const EVENT_DETAIL_MAX = 1500;
+/**
+ * Reserved characters for the page header inside the 4000-char Text
+ * Display budget. The header carries page numbers and totals, so its
+ * exact length varies; 96 chars covers every realistic count.
+ */
+const HEADER_RESERVE_CHARS = 96;
+/**
+ * Item budget per page derived from the 40-component message limit:
+ * header(1) + items(each holds 1 Text Display) + collapsibles(ceil/10)
+ * + nav row(3) must stay ≤ 40, i.e. items + ceil(items/10) ≤ 36.
+ */
+const MAX_PAGE_ITEMS = 32;
+const COLLAPSIBLE_MAX_ITEMS_PER_MESSAGE = 10;
+const PAGE_TEXT_BUDGET = TEXT_DISPLAY_TOTAL_MAX - HEADER_RESERVE_CHARS;
 
 function truncate(text: string, length: number): string {
   if (text.length <= length) {
@@ -75,6 +97,7 @@ function eventCollapsibleDescription(
 
 function eventDetailText(event: CalendarEvent, sourceName: string): string {
   const lines = [
+    `件名: ${event.summary}`,
     `カレンダー: ${sourceName}`,
     `開始: ${formatJstDateTime(event.startAt)}${event.isAllDay ? "（終日）" : ""}`,
   ];
@@ -85,7 +108,10 @@ function eventDetailText(event: CalendarEvent, sourceName: string): string {
     lines.push(`場所: ${event.location}`);
   }
   if (event.description) {
-    lines.push(`説明: ${truncate(event.description, EVENT_DETAIL_MAX)}`);
+    // Full description, untruncated: oversized bodies are split into
+    // `(i/n)` collapsible chunks by sectionToItems, so nothing is
+    // silently dropped.
+    lines.push(`説明: ${event.description}`);
   }
   lines.push(`イベントID: ${event.uid}`);
   return lines.join("\n");
@@ -108,10 +134,128 @@ function listNavRow(page: number, totalPages: number): APIMessageTopLevelCompone
   ]);
 }
 
+type EventPackage = {
+  items: APICollapsibleItem[];
+  chars: number;
+};
+
+function packageEvent(
+  event: CalendarEvent,
+  sourceNames: Map<string, string>,
+  now: Date,
+): EventPackage {
+  const sourceName = sourceNames.get(event.sourceId) ?? event.sourceId;
+  const description = eventCollapsibleDescription(event, sourceName, now);
+  const section: V2Section = {
+    label: eventCollapsibleLabel(event),
+    ...(description !== undefined ? { description } : {}),
+    text: eventDetailText(event, sourceName),
+  };
+  const items = sectionToItems(section);
+  return { items, chars: items.reduce((sum, item) => sum + measureTextChars(item.components), 0) };
+}
+
 /**
- * Build the V2 components for one `/calendar list` page: a header, one
- * collapsible item per event (max 10), and prev/next navigation when the
- * result spans multiple pages.
+ * Single source of truth for `/calendar list` pagination: every target
+ * event lands on exactly one page, pages respect BOTH the 10-event cap
+ * and the Text Display / component budgets, and no empty page is ever
+ * produced. An event whose detail body alone exceeds a page budget is
+ * split across pages at item granularity — information is never dropped.
+ */
+export function buildCalendarListPages(
+  events: CalendarEvent[],
+  sourceNames: Map<string, string>,
+  now: Date = new Date(),
+): APIMessageTopLevelComponent[][] {
+  if (events.length === 0) {
+    return [[textDisplayComponent("予定されているイベントはありません。")]];
+  }
+
+  // Defensive sort: callers normally pass `listUpcomingEvents()` output,
+  // but the panel contract is start-time order regardless of input order.
+  const ordered = [...events].sort((a, b) => a.startAt.getTime() - b.startAt.getTime());
+  const packages = ordered.map((event) => packageEvent(event, sourceNames, now));
+
+  // Greedy event-atomic packing; oversized single events fall back to
+  // item-level packing so they still fit.
+  const pages: APICollapsibleItem[][] = [];
+  let currentItems: APICollapsibleItem[] = [];
+  let currentChars = 0;
+  let currentEvents = 0;
+
+  const pageFull = (extraChars: number, extraItems: number, extraEvents: number): boolean =>
+    currentEvents + extraEvents > CALENDAR_LIST_PAGE_SIZE ||
+    currentChars + extraChars > PAGE_TEXT_BUDGET ||
+    currentItems.length + extraItems > MAX_PAGE_ITEMS;
+
+  const flush = (): void => {
+    if (currentItems.length > 0) {
+      pages.push(currentItems);
+      currentItems = [];
+      currentChars = 0;
+      currentEvents = 0;
+    }
+  };
+
+  const pushItems = (items: APICollapsibleItem[]): void => {
+    for (const item of items) {
+      const itemChars = measureTextChars(item.components);
+      if (pageFull(itemChars, 1, 0)) flush();
+      currentItems.push(item);
+      currentChars += itemChars;
+    }
+  };
+
+  for (const pkg of packages) {
+    if (!pageFull(pkg.chars, pkg.items.length, 1)) {
+      currentItems.push(...pkg.items);
+      currentChars += pkg.chars;
+      currentEvents += 1;
+      continue;
+    }
+    flush();
+    if (!pageFull(pkg.chars, pkg.items.length, 1)) {
+      currentItems.push(...pkg.items);
+      currentChars += pkg.chars;
+      currentEvents += 1;
+      continue;
+    }
+    // The event alone exceeds one page: stream its items across pages.
+    currentEvents += 1;
+    pushItems(pkg.items);
+    flush();
+    currentEvents = 0;
+  }
+  flush();
+
+  const totalPages = pages.length;
+  const totalEvents = events.length;
+  return pages.map((items, index) => {
+    const header = `## 直近の予定（${index + 1}/${totalPages} ページ・全 ${totalEvents} 件）`;
+    const components: APIMessageTopLevelComponent[] = [textDisplayComponent(header)];
+    for (let offset = 0; offset < items.length; offset += COLLAPSIBLE_MAX_ITEMS_PER_MESSAGE) {
+      components.push(
+        collapsibleComponent(items.slice(offset, offset + COLLAPSIBLE_MAX_ITEMS_PER_MESSAGE)),
+      );
+    }
+    if (totalPages > 1) {
+      components.push(listNavRow(index, totalPages));
+    }
+    assertMessageComponentLimit(components);
+    const chars = measureTextChars(components);
+    if (chars > TEXT_DISPLAY_TOTAL_MAX) {
+      throw new RangeError(
+        `calendar list: page ${index + 1} has ${chars} text display characters, exceeding ${TEXT_DISPLAY_TOTAL_MAX}`,
+      );
+    }
+    return components;
+  });
+}
+
+/**
+ * Build the V2 components for one `/calendar list` page. Page splitting
+ * is shared with `buildCalendarListPages` so the rendered page, the page
+ * count in the header, and the nav buttons can never disagree.
  */
 export function buildEventListComponents(
   events: CalendarEvent[],
@@ -119,37 +263,9 @@ export function buildEventListComponents(
   page: number,
   now: Date = new Date(),
 ): APIMessageTopLevelComponent[] {
-  if (events.length === 0) {
-    return buildCollapsiblePages("予定されているイベントはありません。", [])[0] ?? [];
-  }
-
-  const totalPages = Math.max(1, Math.ceil(events.length / CALENDAR_LIST_PAGE_SIZE));
-  const safePage = Math.min(Math.max(0, page), totalPages - 1);
-  // Defensive sort: callers normally pass `listUpcomingEvents()` output,
-  // but the panel contract is start-time order regardless of input order.
-  const ordered = [...events].sort((a, b) => a.startAt.getTime() - b.startAt.getTime());
-  const pageEvents = ordered.slice(
-    safePage * CALENDAR_LIST_PAGE_SIZE,
-    (safePage + 1) * CALENDAR_LIST_PAGE_SIZE,
-  );
-
-  const header = `## 直近の予定（${safePage + 1}/${totalPages} ページ・全 ${events.length} 件）`;
-  const sections = pageEvents.map((event) => {
-    const sourceName = sourceNames.get(event.sourceId) ?? event.sourceId;
-    const description = eventCollapsibleDescription(event, sourceName, now);
-    return {
-      label: eventCollapsibleLabel(event),
-      ...(description !== undefined ? { description } : {}),
-      text: eventDetailText(event, sourceName),
-    };
-  });
-
-  const [firstPage] = buildCollapsiblePages(header, sections);
-  const components = [...(firstPage ?? [])];
-  if (totalPages > 1) {
-    components.push(listNavRow(safePage, totalPages));
-  }
-  return components;
+  const pages = buildCalendarListPages(events, sourceNames, now);
+  const safePage = Math.min(Math.max(0, page), pages.length - 1);
+  return pages[safePage] ?? [];
 }
 
 export function listEventsMessage(
