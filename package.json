@@ -14,6 +14,7 @@
     "lint": "eslint .",
     "prebuild": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "smoke:stage": "tsx src/scripts/audio-smoke.ts",
+    "smoke:components": "tsx src/scripts/components-smoke.ts",
     "deploy:commands": "tsx src/scripts/deploy-commands.ts",
     "restore:state": "tsx src/scripts/restore-snapshot.ts",
     "storage:migrate": "tsx src/scripts/storage-migrate.ts",
