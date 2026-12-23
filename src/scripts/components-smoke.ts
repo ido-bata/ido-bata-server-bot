@@ -4,7 +4,13 @@ import { randomBytes } from "node:crypto";
 
 import { ButtonBuilder, ButtonStyle, Client, Events, GatewayIntentBits } from "discord.js";
 import type { APIMessage, APIMessageTopLevelComponent } from "discord-api-types/v10";
-import { ChannelType, MessageFlags, Routes, ThumbnailSize } from "discord-api-types/v10";
+import {
+  ChannelType,
+  ComponentType,
+  MessageFlags,
+  Routes,
+  ThumbnailSize,
+} from "discord-api-types/v10";
 
 import {
   actionRowComponent,
@@ -91,7 +97,8 @@ export class ComponentsSmokeVerifier {
   private readonly guildId: string;
   private readonly channelId: string;
   private sentMessageId: string | null = null;
-  private modalOpened = false;
+  /** Discord user id allowed to submit this run's color modal. */
+  private modalSubmitterId: string | null = null;
   private readonly results = new Map<SmokeCheckName, SmokeCheckResult>();
   private readonly ignored: string[] = [];
 
@@ -140,9 +147,17 @@ export class ComponentsSmokeVerifier {
       return false;
     }
     if (this.sentMessageId === null) return false;
-    // Modal submits carry no message reference; the run-bound modal
-    // custom_id plus channel/guild is the ownership proof there.
-    if (interaction.kind === "modalSubmit") return true;
+    if (interaction.kind === "modalSubmit") {
+      // A modal submit must be the EXACT modal this run opened, submitted
+      // by the SAME user who clicked the color button, and bound to this
+      // run's message — Discord includes `message` on modal submits that
+      // originate from message components.
+      if (interaction.customId !== this.modalSubmitId) return false;
+      if (this.modalSubmitterId === null || interaction.userId !== this.modalSubmitterId) {
+        return false;
+      }
+      return interaction.messageId === this.sentMessageId;
+    }
     return interaction.messageId === this.sentMessageId;
   }
 
@@ -157,20 +172,19 @@ export class ComponentsSmokeVerifier {
    * contain this run's marker and an explicit thumbnail size.
    */
   verifySentMessage(raw: APIMessage | null): SmokeCheckResult {
-    const detail = this.checkRawMessage(raw, "## V2 smoke — page 1", '"size":4');
+    const detail = this.checkRawMessage(raw, "## V2 smoke — page 1");
     return this.record("send", detail.pass, detail.detail);
   }
 
   /** Verify the edited message now shows THIS run's page-2 header. */
   verifyEditedMessage(raw: APIMessage | null): SmokeCheckResult {
-    const detail = this.checkRawMessage(raw, "## V2 smoke — page 2", '"size":4');
+    const detail = this.checkRawMessage(raw, "## V2 smoke — page 2");
     return this.record("edit", detail.pass, detail.detail);
   }
 
   private checkRawMessage(
     raw: APIMessage | null,
     headerNeedle: string,
-    extraNeedle: string,
   ): { pass: boolean; detail: string } {
     if (!raw) return { pass: false, detail: "message fetch returned nothing" };
     if (this.sentMessageId !== null && raw.id !== this.sentMessageId) {
@@ -190,25 +204,49 @@ export class ComponentsSmokeVerifier {
     if (!serialized.includes(headerNeedle)) {
       return { pass: false, detail: `edited header "${headerNeedle}" not found` };
     }
-    if (!serialized.includes(extraNeedle)) {
-      return { pass: false, detail: `explicit thumbnail size marker ${extraNeedle} not found` };
+    if (!this.hasExplicitThumbnailSize(raw)) {
+      return {
+        pass: false,
+        detail: "no thumbnail component with explicit size=Small (4) in message components",
+      };
     }
     return { pass: true, detail: `message ${raw.id} verified for run ${this.runId}` };
   }
 
+  /**
+   * Structural readback: walk the component tree for a Thumbnail
+   * (component_type 11) carrying `size: ThumbnailSize.Small`. A string
+   * search could false-positive on unrelated payload text.
+   */
+  private hasExplicitThumbnailSize(raw: APIMessage): boolean {
+    const stack: unknown[] = [...(raw.components ?? [])];
+    while (stack.length > 0) {
+      const node = stack.pop() as Record<string, unknown> | null;
+      if (!node || typeof node !== "object") continue;
+      if (node.type === ComponentType.Thumbnail && node.size === ThumbnailSize.Small) {
+        return true;
+      }
+      for (const value of Object.values(node)) {
+        if (Array.isArray(value)) stack.push(...value);
+        else if (value && typeof value === "object") stack.push(value);
+      }
+    }
+    return false;
+  }
+
   /** The color button was accepted → a modal bound to this run may open. */
-  markModalOpened(): void {
-    this.modalOpened = true;
+  markModalOpened(userId?: string): void {
+    this.modalSubmitterId = userId ?? null;
   }
 
   /**
-   * Evaluate a modal submit's color value. Non-null values pass (the
-   * detail records whether it matched the pre-selected default); a null
-   * (unset) submission is recorded distinctly and does NOT pass — the
-   * operator can reopen the modal via the color button.
+   * Evaluate a modal submit's color value. PASS requires the EXACT
+   * pre-selected 24-bit value — a different non-null color is a distinct
+   * FAIL (recorded, not passed), and an unset (null) submission is
+   * recorded separately so the operator can reopen the modal.
    */
   evaluateColorSubmit(fields: ModalFieldsLike | undefined): SmokeCheckResult {
-    if (!this.modalOpened) {
+    if (this.modalSubmitterId === null) {
       return this.record("modal", false, "modal submit arrived without an open modal this run");
     }
     if (!fields) {
@@ -225,17 +263,22 @@ export class ComponentsSmokeVerifier {
       );
     }
     if (value === null) {
-      this.modalOpened = false;
+      this.modalSubmitterId = null;
       this.ignored.push("color picker submitted unset (null) — recorded, not passed");
       return { pass: false, detail: "color picker value was unset (null)" };
     }
-    this.modalOpened = false;
-    const matched = value === SMOKE_EXPECTED_COLOR;
+    this.modalSubmitterId = null;
+    if (value !== SMOKE_EXPECTED_COLOR) {
+      return this.record(
+        "modal",
+        false,
+        `color picker returned 0x${value.toString(16).padStart(6, "0")}, expected 0x${SMOKE_EXPECTED_COLOR.toString(16).padStart(6, "0")}`,
+      );
+    }
     return this.record(
       "modal",
       true,
-      `color picker returned 0x${value.toString(16).padStart(6, "0")}` +
-        (matched ? " (expected default)" : " (custom value)"),
+      `color picker returned expected 0x${value.toString(16).padStart(6, "0")}`,
     );
   }
 
@@ -377,7 +420,13 @@ export type SmokeHarnessDeps = {
  * cleanup can never be skipped by one exit route.
  */
 export class SmokeHarness {
-  private finished = false;
+  /**
+   * Single shared completion: the FIRST finish(code) caller's code wins,
+   * and every later caller (success path, timeout, setup failure) awaits
+   * the SAME promise — so process.exit can never overtake the cleanup
+   * (message delete + client destroy) that is still in flight.
+   */
+  private completion: Promise<number> | null = null;
   private sentMessageId: string | null = null;
   private readonly timer: NodeJS.Timeout;
 
@@ -409,14 +458,17 @@ export class SmokeHarness {
     return this.sentMessageId;
   }
 
-  /** True once finish() ran — later calls are no-ops. */
+  /** True once finish() ran — later calls join the same completion. */
   get isFinished(): boolean {
-    return this.finished;
+    return this.completion !== null;
   }
 
-  async finish(code: number): Promise<number> {
-    if (this.finished) return code;
-    this.finished = true;
+  finish(code: number): Promise<number> {
+    this.completion ??= this.runFinish(code);
+    return this.completion;
+  }
+
+  private async runFinish(code: number): Promise<number> {
     clearTimeout(this.timer);
     const { results, ignored } = this.deps.verifier.status();
     for (const [name, result] of Object.entries(results)) {
@@ -437,6 +489,96 @@ export class SmokeHarness {
     }
     this.deps.destroyClient();
     return code;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Run controller — routes normalized interactions through the verifier and
+// funnels EVERY completed check into the same finish decision, so the run
+// terminates successfully regardless of the order the operator performs
+// the four steps in.
+// ---------------------------------------------------------------------------
+
+export type SmokeButtonOps = {
+  /** Apply the page-2 edit to this run's message; return the re-fetched raw message. */
+  applyPageEdit: () => Promise<APIMessage | null>;
+  /** Open this run's color modal. */
+  openColorModal: () => Promise<void>;
+};
+
+export type SmokeReplyOps = {
+  /** Ephemeral reply bound to the interaction being handled. */
+  reply: (content: string) => Promise<void>;
+};
+
+/**
+ * Interaction router for one smoke run. Every handler ends by consulting
+ * `verifier.complete` through `kickFinish`, so send→modal→menu→edit (and
+ * every other legal ordering) reaches the same finish(0) path — a check
+ * that lands last can never leave the run hanging until the timeout.
+ */
+export class SmokeRunController {
+  private finishing: Promise<number> | null = null;
+
+  constructor(
+    private readonly verifier: ComponentsSmokeVerifier,
+    private readonly finish: (code: number) => Promise<number>,
+    private readonly onFinished?: (code: number) => void,
+  ) {}
+
+  /** Resolves once finish() has run — for callers that need the exit code. */
+  get completion(): Promise<number> | null {
+    return this.finishing;
+  }
+
+  private kickFinish(): void {
+    if (this.finishing !== null || !this.verifier.complete) return;
+    this.finishing = this.finish(0);
+    if (this.onFinished) {
+      void this.finishing.then((code) => this.onFinished?.(code));
+    }
+  }
+
+  /** The freshly posted message was verified — send check recorded. */
+  noteSentVerified(raw: APIMessage | null): void {
+    this.verifier.verifySentMessage(raw);
+    this.kickFinish();
+  }
+
+  async handleButton(interaction: SmokeInteraction, ops: SmokeButtonOps): Promise<void> {
+    if (!this.verifier.owns(interaction)) {
+      this.verifier.noteIgnored(`button ignored (foreign run/message): ${interaction.customId}`);
+      return;
+    }
+    if (interaction.customId === this.verifier.pageButtonId) {
+      this.verifier.verifyEditedMessage(await ops.applyPageEdit());
+    } else if (interaction.customId === this.verifier.colorButtonId) {
+      this.verifier.markModalOpened(interaction.userId);
+      await ops.openColorModal();
+    }
+    this.kickFinish();
+  }
+
+  async handleModalSubmit(interaction: SmokeInteraction, ops: SmokeReplyOps): Promise<void> {
+    if (!this.verifier.owns(interaction)) {
+      this.verifier.noteIgnored(`modal submit ignored (foreign run): ${interaction.customId}`);
+      return;
+    }
+    const verdict = this.verifier.evaluateColorSubmit(interaction.fields);
+    await ops.reply(verdict.pass ? verdict.detail : `color check failed: ${verdict.detail}`);
+    this.kickFinish();
+  }
+
+  async handleMenuAction(interaction: SmokeInteraction, ops: SmokeReplyOps): Promise<void> {
+    if (!this.verifier.owns(interaction)) {
+      this.verifier.noteIgnored(
+        `menu action from foreign run/message ignored: ${interaction.customId}`,
+      );
+      return;
+    }
+    this.verifier.verifyMenuAction(interaction);
+    await ops.reply(`menu action received: ${interaction.customId}`);
+    this.kickFinish();
   }
 }
 
@@ -491,6 +633,9 @@ async function runSmoke(): Promise<number> {
     timeoutMs,
   );
   const finish = (code: number): Promise<number> => harness.finish(code);
+  const controller = new SmokeRunController(verifier, finish, (code) => {
+    void finish(code).then((resolved) => process.exit(resolved));
+  });
 
   menuActionItemDispatcher(client).register(verifier.menuPrefix, async (interaction) => {
     const normalized: SmokeInteraction = {
@@ -501,18 +646,11 @@ async function runSmoke(): Promise<number> {
       guildId: interaction.guildId,
       userId: interaction.userId,
     };
-    if (!verifier.owns(normalized)) {
-      verifier.noteIgnored(`menu action from foreign run/message ignored: ${interaction.customId}`);
-      return;
-    }
-    await interaction.reply({
-      content: `menu action received: ${interaction.customId}`,
-      flags: MessageFlags.Ephemeral,
+    await controller.handleMenuAction(normalized, {
+      reply: async (content) => {
+        await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+      },
     });
-    verifier.verifyMenuAction(normalized);
-    if (verifier.complete) {
-      process.exit(await finish(0));
-    }
   });
 
   client.on(Events.InteractionCreate, async (interaction) => {
@@ -529,48 +667,33 @@ async function runSmoke(): Promise<number> {
           messageId: interaction.message?.id,
           ...base,
         };
-        if (!verifier.owns(normalized)) {
-          verifier.noteIgnored(`button ignored (foreign run/message): ${interaction.customId}`);
-          return;
-        }
-        if (interaction.customId === verifier.pageButtonId) {
-          await interaction.update({
-            components: buildEditedSmokeComponents(verifier),
-          });
-          const raw = await fetchRawMessage(
-            client.rest as never,
-            channelId,
-            harness.messageId ?? "",
-          );
-          verifier.verifyEditedMessage(raw);
-        } else if (interaction.customId === verifier.colorButtonId) {
-          verifier.markModalOpened();
-          await (
-            interaction as unknown as { showModal: (modal: unknown) => Promise<unknown> }
-          ).showModal(buildSmokeColorModal(verifier));
-        }
+        await controller.handleButton(normalized, {
+          applyPageEdit: async () => {
+            await interaction.update({
+              components: buildEditedSmokeComponents(verifier),
+            });
+            return fetchRawMessage(client.rest as never, channelId, harness.messageId ?? "");
+          },
+          openColorModal: () =>
+            (
+              interaction as unknown as { showModal: (modal: unknown) => Promise<unknown> }
+            ).showModal(buildSmokeColorModal(verifier)) as Promise<void>,
+        });
         return;
       }
       if (interaction.isModalSubmit()) {
         const normalized: SmokeInteraction = {
           kind: "modalSubmit",
           customId: interaction.customId,
+          messageId: interaction.message?.id,
           ...base,
+          fields: interaction.fields as unknown as ModalFieldsLike,
         };
-        if (!verifier.owns(normalized)) {
-          verifier.noteIgnored(`modal submit ignored (foreign run): ${interaction.customId}`);
-          return;
-        }
-        const verdict = verifier.evaluateColorSubmit(
-          interaction.fields as unknown as ModalFieldsLike,
-        );
-        await interaction.reply({
-          content: verdict.pass ? verdict.detail : `color check failed: ${verdict.detail}`,
-          flags: MessageFlags.Ephemeral,
+        await controller.handleModalSubmit(normalized, {
+          reply: async (content) => {
+            await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+          },
         });
-        if (verifier.complete) {
-          process.exit(await finish(0));
-        }
       }
     } catch (error) {
       console.error("interaction handler failed:", error);
@@ -592,7 +715,7 @@ async function runSmoke(): Promise<number> {
       } as never);
       harness.markSent(message.id);
       const raw = await fetchRawMessage(client!.rest as never, channelId, message.id);
-      verifier.verifySentMessage(raw);
+      controller.noteSentVerified(raw);
       console.log(
         `smoke message ${message.id} posted — click 「ページ 2 へ」「色を選ぶ」and the overflow 「ping」`,
       );
