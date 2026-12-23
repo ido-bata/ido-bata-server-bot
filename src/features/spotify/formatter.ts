@@ -53,6 +53,7 @@ function escapeMarkdownLinkText(text: string): string {
 export function formatNowPlayingCard(
   track: SpotifyTrack,
   listener: NowPlayingListener,
+  cardToken: string,
 ): NowPlayingMessagePayload {
   const trackUrl = spotifyTrackUrl(track.trackId);
   const titleText = trackUrl
@@ -65,6 +66,10 @@ export function formatNowPlayingCard(
   const body = textDisplayComponent(lines.join("\n"));
   const components: APIMessageTopLevelComponent[] = [
     textDisplayComponent(`**${listener.displayName}** は今これを聴いています`),
+    // Correlation trace for orphan reconciliation: unique per send
+    // attempt, independent of display name and track. Rendered as
+    // subtext so it stays unobtrusive while remaining machine-readable.
+    textDisplayComponent(`-# ${cardToken}`),
   ];
   if (track.artworkUrl) {
     components.push(

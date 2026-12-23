@@ -43,7 +43,6 @@ const LEGACY_CARD_TITLE = /は今これを聴いています$|は再生を停止
  */
 const LOCATE_MESSAGE_LIMIT = 100;
 const LOCATE_CLOCK_SKEW_MS = 5 * 60 * 1000;
-const NOW_PLAYING_CARD_MARKER = "は今これを聴いています";
 
 type EditableMessage = {
   edit: (content: NowPlayingMessagePayload) => Promise<unknown>;
@@ -103,7 +102,7 @@ export type SpotifyCardOps = {
   deleteEmbed: (userId: string, messageId: string) => Promise<NowPlayingCardOutcome>;
   locateEmbed: (
     userId: string,
-    displayName: string,
+    cardToken: string,
     notBeforeMs: number | undefined,
   ) => Promise<NowPlayingLocateResult>;
 };
@@ -229,14 +228,15 @@ export function createSpotifyCardOps(client: Client, config: SpotifyConfig): Spo
   };
 
   /**
-   * True when the message is a bot-authored V2 now-playing card for THIS
-   * listener: some text display carries both the now-playing marker and
-   * the display name (the card heading is `**<name>** は今これを
-   * 聴いています`). The name requirement keeps a shared public channel
-   * from adopting another listener's card; an empty name can never
-   * discriminate, so callers must treat it as unlocatable.
+   * True when the message carries the given card correlation token in
+   * some TextDisplay. The token is minted per send attempt and embedded
+   * by `formatNowPlayingCard`, so a match proves the message is THIS
+   * listener's card from THIS send attempt — display names, track
+   * titles, and the now-playing marker are deliberately NOT consulted:
+   * they cannot distinguish listeners in a shared channel and break on
+   * renames.
    */
-  const isNowPlayingV2Card = (message: { components?: unknown }, displayName: string): boolean => {
+  const hasCardToken = (message: { components?: unknown }, cardToken: string): boolean => {
     const components = Array.isArray(message.components) ? message.components : [];
     const texts: string[] = [];
     for (const component of components) {
@@ -251,9 +251,7 @@ export function createSpotifyCardOps(client: Client, config: SpotifyConfig): Spo
           : component;
       textDisplays(json, texts);
     }
-    return texts.some(
-      (text) => text.includes(NOW_PLAYING_CARD_MARKER) && text.includes(displayName),
-    );
+    return texts.some((text) => text.includes(cardToken));
   };
 
   /**
@@ -266,12 +264,12 @@ export function createSpotifyCardOps(client: Client, config: SpotifyConfig): Spo
    */
   const locateEmbed = async (
     userId: string,
-    displayName: string,
+    cardToken: string,
     notBeforeMs: number | undefined,
   ): Promise<NowPlayingLocateResult> => {
     const target = await resolveEmbedTarget(client, config, userId).catch(() => null);
     const botId = client.user?.id;
-    if (!target || !botId || displayName.length === 0) {
+    if (!target || !botId || cardToken.length === 0) {
       return { kind: "unknown" };
     }
     const messagesApi = (
@@ -300,6 +298,8 @@ export function createSpotifyCardOps(client: Client, config: SpotifyConfig): Spo
       return { kind: "unknown" };
     }
     let scanned = 0;
+    let matches = 0;
+    let matchedId: string | null = null;
     for (const raw of fetched.values()) {
       scanned += 1;
       const message = raw as {
@@ -310,9 +310,19 @@ export function createSpotifyCardOps(client: Client, config: SpotifyConfig): Spo
       if (!message || message.author?.id !== botId || typeof message.id !== "string") {
         continue;
       }
-      if (isNowPlayingV2Card(message, displayName)) {
-        return { kind: "found", messageId: message.id };
+      if (hasCardToken(message, cardToken)) {
+        matches += 1;
+        matchedId = message.id;
       }
+    }
+    if (matches > 1) {
+      // Ambiguous: more than one message claims this send attempt's
+      // token. Adopting either could touch the wrong card, so stay
+      // suppressed — the safe side.
+      return { kind: "unknown" };
+    }
+    if (matches === 1 && matchedId !== null) {
+      return { kind: "found", messageId: matchedId };
     }
     // No match: "absent" is only honest when the window is bounded by the
     // send-unknown instant AND the fetch was not truncated at the limit.

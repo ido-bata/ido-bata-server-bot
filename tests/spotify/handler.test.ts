@@ -8,6 +8,7 @@ import {
   type PresenceUpdateInput,
 } from "../../src/features/spotify/handler.js";
 import { NowPlayingStore } from "../../src/features/spotify/state.js";
+import { collectComponentText } from "../lib/component-text.js";
 
 function spotifyActivity(
   overrides: Partial<{ title: string; artist: string; trackId: string }> = {},
@@ -616,17 +617,22 @@ describe("spotify now-playing unresolved send reconciliation", () => {
       editEmbed,
       deleteEmbed,
       locateEmbed,
+      cardToken: (userId) => `tok-${userId}-1`,
     });
 
     await handler.onPresenceUpdate(presence());
     expect(store.get("user-1")?.sendUnknown).toBe(true);
     expect(store.get("user-1")?.unresolvedSendAt).toEqual(expect.any(Number));
+    // The unresolved send's correlation token is retained for the scan.
+    expect(store.get("user-1")?.cardToken).toBe("tok-user-1-1");
 
     // The counterexample from the re-audit: stop must NOT drop the only
     // record of a possibly-existing card.
     const stopped = await handler.stopFor("user-1", "ended");
     expect(stopped?.kind).toBe("removed");
-    expect(locateEmbed).toHaveBeenCalledWith("user-1", "alice", expect.any(Number));
+    // Reconciliation is keyed on the per-attempt token — never on the
+    // display name, which is forgeable in a shared channel.
+    expect(locateEmbed).toHaveBeenCalledWith("user-1", "tok-user-1-1", expect.any(Number));
     // The located orphan is deleted through its adopted id.
     expect(deleteEmbed).toHaveBeenCalledWith("user-1", "orphan-1");
     expect(store.get("user-1")).toBeUndefined();
@@ -811,5 +817,75 @@ describe("spotify now-playing unresolved send reconciliation", () => {
     // tombstone rather than being discarded.
     expect(store.get("user-1")?.stopping).toBe(true);
     expect(store.get("user-1")?.sendUnknown).toBe(true);
+  });
+
+  it("keeps the unresolved token stable while suppressed — it is never overwritten without a dispatch", async () => {
+    const sendEmbed = vi.fn(async () => ({ kind: "unknown" as const }));
+    const locateEmbed = vi.fn(async () => ({ kind: "unknown" as const }));
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({
+      store,
+      sendEmbed,
+      locateEmbed,
+      cardToken: (userId) => `tok-${userId}-fixed`,
+    });
+
+    await handler.onPresenceUpdate(presence());
+    const token = store.get("user-1")?.cardToken;
+    expect(token).toBe("tok-user-1-fixed");
+
+    // Continuous suppression: presence updates and a stop/resume cycle
+    // must NOT mint or lose the token — the orphan still carries it.
+    await handler.onPresenceUpdate(
+      presence({ activities: [spotifyActivity({ title: "Other Song" })] }),
+    );
+    await handler.onPresenceUpdate(presence({ activities: [noTrack] }));
+    await handler.onPresenceUpdate(presence());
+    expect(store.get("user-1")?.cardToken).toBe(token);
+    expect(sendEmbed).toHaveBeenCalledTimes(1);
+  });
+
+  it("mints a distinct token per send attempt and reuses the entry token across edits", async () => {
+    let minted = 0;
+    const payloadTokens = (call: unknown[]): string[] => {
+      // sendEmbed(userId, payload, listener) vs editEmbed(userId, id, payload)
+      // — pick whichever argument carries the components payload.
+      const payload = call.find(
+        (arg): arg is { components: unknown } =>
+          typeof arg === "object" && arg !== null && "components" in arg,
+      );
+      return payload === undefined
+        ? []
+        : collectComponentText(payload.components).filter((t) => t.includes("attempt-"));
+    };
+    const sendEmbed = vi
+      .fn()
+      .mockResolvedValueOnce({ kind: "sent" as const, messageId: "m-1" })
+      .mockResolvedValueOnce({ kind: "sent" as const, messageId: "m-2" });
+    // First edit reports the card missing → the entry falls through to a
+    // fresh send, which must carry a NEW attempt token.
+    const editEmbed = vi.fn(async () => "missing" as const);
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({
+      store,
+      sendEmbed,
+      editEmbed,
+      cardToken: () => `attempt-${++minted}`,
+    });
+
+    await handler.onPresenceUpdate(presence());
+    await handler.onPresenceUpdate(
+      presence({ activities: [spotifyActivity({ title: "Second Song" })] }),
+    );
+
+    expect(sendEmbed).toHaveBeenCalledTimes(2);
+    const sendTokens = sendEmbed.mock.calls.map(payloadTokens);
+    expect(sendTokens[0]?.join()).toContain("attempt-1");
+    expect(sendTokens[1]?.join()).toContain("attempt-2");
+    // The edit reused the first attempt's token — the tracked card kept
+    // its identity — and minted nothing extra.
+    const editTokens = editEmbed.mock.calls.map(payloadTokens);
+    expect(editTokens[0]?.join()).toContain("attempt-1");
+    expect(minted).toBe(2);
   });
 });

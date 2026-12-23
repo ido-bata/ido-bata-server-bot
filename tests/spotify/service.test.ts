@@ -281,10 +281,12 @@ describe("sweepLegacyNowPlayingCards", () => {
 
 describe("createSpotifyCardOps locateEmbed", () => {
   const NOT_BEFORE = 1_700_000_000_000;
+  const TOKEN = "np1-user-1-attempt-1";
 
-  function cardComponents(displayName: string): unknown[] {
+  function cardComponents(displayName: string, token: string | null): unknown[] {
     return [
       { type: 10, content: `**${displayName}** は今これを聴いています` },
+      ...(token === null ? [] : [{ type: 10, content: `-# ${token}` }]),
       { type: 10, content: "[**Song**](https://open.spotify.com/track/x)\nArtist" },
     ];
   }
@@ -302,38 +304,83 @@ describe("createSpotifyCardOps locateEmbed", () => {
     };
   }
 
-  it("finds a bot-authored V2 now-playing card for the listener", async () => {
+  it("finds a bot-authored card carrying the send attempt's token", async () => {
     const orphan = fakeMessage("m1", {
       author: { id: "bot-1" },
-      components: cardComponents("alice"),
+      components: cardComponents("alice", TOKEN),
     });
     const channel = locateChannel([orphan]);
     const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
 
-    await expect(ops.locateEmbed("user-1", "alice", NOT_BEFORE)).resolves.toEqual({
+    await expect(ops.locateEmbed("user-1", TOKEN, NOT_BEFORE)).resolves.toEqual({
       kind: "found",
       messageId: "m1",
     });
   });
 
-  it("ignores other listeners' cards, user messages, and legacy embeds", async () => {
-    const otherListener = fakeMessage("m1", {
+  it("matches the token regardless of display name — renames cannot lose the card", async () => {
+    // The orphan was sent while the listener was "alice"; the entry now
+    // reports "alice-renamed". Identity comes from the token alone.
+    const orphan = fakeMessage("m1", {
       author: { id: "bot-1" },
-      components: cardComponents("bob"),
+      components: cardComponents("alice", TOKEN),
     });
-    const userAuthored = fakeMessage("m2", {
-      author: { id: "user-9" },
-      components: cardComponents("alice"),
-    });
-    const legacyEmbed = fakeMessage("m3", {
-      author: { id: "bot-1" },
-      embeds: [{ title: "alice は今これを聴いています" }],
-    });
-    const channel = locateChannel([otherListener, userAuthored, legacyEmbed]);
+    const channel = locateChannel([orphan]);
     const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
 
-    await expect(ops.locateEmbed("user-1", "alice", NOT_BEFORE)).resolves.toEqual({
+    await expect(ops.locateEmbed("user-1", TOKEN, NOT_BEFORE)).resolves.toEqual({
+      kind: "found",
+      messageId: "m1",
+    });
+  });
+
+  it("ignores other listeners' cards even with identical or partial display names", async () => {
+    // Same display name, different token — must NOT be adopted.
+    const sameName = fakeMessage("m1", {
+      author: { id: "bot-1" },
+      components: cardComponents("alice", "np1-user-2-attempt-9"),
+    });
+    // Name containing ours as a substring — the old partial-match bug.
+    const partialName = fakeMessage("m2", {
+      author: { id: "bot-1" },
+      components: cardComponents("alice-the-great", "np1-user-3-attempt-4"),
+    });
+    // Our name as substring of theirs.
+    const superstring = fakeMessage("m3", {
+      author: { id: "bot-1" },
+      components: cardComponents("ali", "np1-user-4-attempt-7"),
+    });
+    // A now-playing card with NO token at all (pre-token format).
+    const tokenless = fakeMessage("m4", {
+      author: { id: "bot-1" },
+      components: cardComponents("alice", null),
+    });
+    const userAuthored = fakeMessage("m5", {
+      author: { id: "user-9" },
+      components: cardComponents("alice", TOKEN),
+    });
+    const channel = locateChannel([sameName, partialName, superstring, tokenless, userAuthored]);
+    const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
+
+    await expect(ops.locateEmbed("user-1", TOKEN, NOT_BEFORE)).resolves.toEqual({
       kind: "absent",
+    });
+  });
+
+  it("reports unknown when multiple messages claim the same token — ambiguous", async () => {
+    const first = fakeMessage("m1", {
+      author: { id: "bot-1" },
+      components: cardComponents("alice", TOKEN),
+    });
+    const second = fakeMessage("m2", {
+      author: { id: "bot-1" },
+      components: cardComponents("alice", TOKEN),
+    });
+    const channel = locateChannel([first, second]);
+    const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
+
+    await expect(ops.locateEmbed("user-1", TOKEN, NOT_BEFORE)).resolves.toEqual({
+      kind: "unknown",
     });
   });
 
@@ -341,7 +388,7 @@ describe("createSpotifyCardOps locateEmbed", () => {
     const channel = locateChannel([]);
     const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
 
-    await expect(ops.locateEmbed("user-1", "alice", undefined)).resolves.toEqual({
+    await expect(ops.locateEmbed("user-1", TOKEN, undefined)).resolves.toEqual({
       kind: "unknown",
     });
   });
@@ -357,15 +404,15 @@ describe("createSpotifyCardOps locateEmbed", () => {
     };
     const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
 
-    await expect(ops.locateEmbed("user-1", "alice", NOT_BEFORE)).resolves.toEqual({
+    await expect(ops.locateEmbed("user-1", TOKEN, NOT_BEFORE)).resolves.toEqual({
       kind: "unknown",
     });
   });
 
-  it("reports unknown for an empty display name — cards cannot be discriminated", async () => {
+  it("reports unknown for an empty token — identity cannot be proven", async () => {
     const orphan = fakeMessage("m1", {
       author: { id: "bot-1" },
-      components: cardComponents("alice"),
+      components: cardComponents("alice", TOKEN),
     });
     const channel = locateChannel([orphan]);
     const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
@@ -450,23 +497,34 @@ describe("spotify unresolved send — fake Discord message set", () => {
     return { client, channel, messages, addMessage };
   }
 
-  function spotifyPresence() {
+  function spotifyPresence(overrides: { displayName?: string; noTrack?: boolean } = {}) {
     return {
       userId: "user-1",
       guildId: "guild-1",
-      displayName: "alice",
-      activities: [
-        {
-          type: ActivityType.Listening,
-          name: "Spotify",
-          details: "Never Gonna Give You Up",
-          state: "Rick Astley",
-          syncId: "track-1",
-          assets: null,
-          timestamps: { start: 1_700_000_000_000, end: 1_700_000_180_000 },
-        },
-      ],
+      displayName: overrides.displayName ?? "alice",
+      activities: overrides.noTrack
+        ? [{ type: ActivityType.Playing, name: "VS Code" }]
+        : [
+            {
+              type: ActivityType.Listening,
+              name: "Spotify",
+              details: "Never Gonna Give You Up",
+              state: "Rick Astley",
+              syncId: "track-1",
+              assets: null,
+              timestamps: { start: 1_700_000_000_000, end: 1_700_000_180_000 },
+            },
+          ],
     };
+  }
+
+  /** A bot-authored now-playing card for ANOTHER listener, in the real component shape. */
+  function otherListenerCard(displayName: string, token: string): unknown[] {
+    return [
+      { type: 10, content: `**${displayName}** は今これを聴いています` },
+      { type: 10, content: `-# ${token}` },
+      { type: 10, content: "[**Their Song**](https://open.spotify.com/track/y)\nTheir Artist" },
+    ];
   }
 
   function wireHandler(discord: ReturnType<typeof createFakeDiscord>) {
@@ -566,5 +624,106 @@ describe("spotify unresolved send — fake Discord message set", () => {
     await handler.onPresenceUpdate(spotifyPresence());
     expect(discord.messages.size).toBe(1);
     expect(store.get("user-1")?.embedMessageId).toBe([...discord.messages.keys()][0]);
+  });
+
+  it("shared channel: decoy cards with same/partial names are never adopted, edited, or deleted", async () => {
+    const discord = createFakeDiscord();
+    const { handler, store } = wireHandler(discord);
+
+    // Other listeners' live cards occupy the same public channel —
+    // including one with the IDENTICAL display name and one whose name
+    // contains ours as a substring. Under name-based matching the first
+    // would have been adopted and deleted as "ours".
+    const decoys = [
+      discord.addMessage({
+        components: otherListenerCard("alice", "np1-user-2-other-1"),
+      }),
+      discord.addMessage({
+        components: otherListenerCard("alice-the-great", "np1-user-3-other-2"),
+      }),
+      discord.addMessage({
+        components: otherListenerCard("bob", "np1-user-4-other-3"),
+      }),
+    ];
+    const decoySnapshot = decoys.map((m) => ({
+      id: m.id,
+      components: JSON.stringify(m.components),
+    }));
+
+    // Our send creates a real orphan but the response is lost.
+    discord.channel.send.mockImplementationOnce(async (payload) => {
+      discord.addMessage(payload);
+      throw new Error("response lost");
+    });
+    await handler.onPresenceUpdate(spotifyPresence());
+    expect(discord.messages.size).toBe(4);
+
+    // Stop: reconciliation must delete ONLY our token-bearing orphan.
+    await handler.stopFor("user-1", "ended");
+    expect(discord.messages.size).toBe(3);
+    expect(store.get("user-1")).toBeUndefined();
+    for (const decoy of decoys) {
+      expect(decoy.delete).not.toHaveBeenCalled();
+      expect(decoy.edit).not.toHaveBeenCalled();
+      expect(discord.messages.get(decoy.id)).toBeDefined();
+      expect(JSON.stringify(discord.messages.get(decoy.id)?.components)).toBe(
+        decoySnapshot.find((s) => s.id === decoy.id)?.components,
+      );
+    }
+  });
+
+  it("rename cannot lose the orphan: reconciliation matches the token, not the display name", async () => {
+    const discord = createFakeDiscord();
+    const { handler, store } = wireHandler(discord);
+
+    discord.channel.send.mockImplementationOnce(async (payload) => {
+      discord.addMessage(payload);
+      throw new Error("response lost");
+    });
+    await handler.onPresenceUpdate(spotifyPresence()); // card says "alice"
+    const orphanId = [...discord.messages.keys()][0] as string;
+
+    // The listener renames before playback ends: the entry now reports
+    // "alice-renamed" while the orphan still says "alice". Name-based
+    // matching would report absent and leave the orphan behind.
+    await handler.onPresenceUpdate(
+      spotifyPresence({ displayName: "alice-renamed", noTrack: true }),
+    );
+    expect(discord.messages.size).toBe(0);
+    expect(discord.messages.has(orphanId)).toBe(false);
+    expect(store.get("user-1")).toBeUndefined();
+  });
+
+  it("ambiguous token match stays suppressed — no adopt, no delete, no resend", async () => {
+    const discord = createFakeDiscord();
+    const { handler, store } = wireHandler(discord);
+
+    discord.channel.send.mockImplementationOnce(async (payload) => {
+      discord.addMessage(payload);
+      throw new Error("response lost");
+    });
+    await handler.onPresenceUpdate(spotifyPresence());
+    const orphan = [...discord.messages.values()][0] as FakeDiscordMessage;
+
+    // A second bot message claims the SAME token — the scan can no
+    // longer prove which message is the orphan, so it must stay unknown.
+    discord.addMessage({ components: orphan.components });
+    expect(discord.messages.size).toBe(2);
+
+    const stopped = await handler.stopFor("user-1", "ended");
+    expect(stopped?.kind).toBe("removed");
+    if (stopped?.kind === "removed") {
+      expect(stopped.cleanupPending).toBe(true);
+    }
+    // Nothing was deleted or adopted: both messages survive untouched.
+    expect(discord.messages.size).toBe(2);
+    const tombstone = store.get("user-1");
+    expect(tombstone?.stopping).toBe(true);
+    expect(tombstone?.sendUnknown).toBe(true);
+    expect(tombstone?.embedMessageId).toBeNull();
+    for (const message of discord.messages.values()) {
+      expect(message.delete).not.toHaveBeenCalled();
+      expect(message.edit).not.toHaveBeenCalled();
+    }
   });
 });

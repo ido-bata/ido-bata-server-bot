@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import type { SpotifyActivityShape, SpotifyTrack } from "./activity.js";
 import { parseSpotifyActivity } from "./activity.js";
 import {
@@ -74,7 +76,11 @@ type EditEmbedFn = (
 type DeleteEmbedFn = (userId: string, messageId: string) => Promise<NowPlayingCardDeleteResult>;
 
 /**
- * Reconciliation scan for an untracked card: `notBeforeMs` is the
+ * Reconciliation scan for an untracked card: `cardToken` is the
+ * correlation token embedded in the card payload by the unresolved send
+ * attempt — the ONLY acceptable identity proof, since display names and
+ * track titles cannot distinguish this listener's card from another
+ * listener's in a shared channel. `notBeforeMs` is the
  * `unresolvedSendAt` bound — the orphan cannot be older than that
  * instant, so the implementation may restrict the channel scan to
  * messages newer than it (minus clock skew) and treat an empty result
@@ -82,9 +88,19 @@ type DeleteEmbedFn = (userId: string, messageId: string) => Promise<NowPlayingCa
  */
 type LocateEmbedFn = (
   userId: string,
-  displayName: string,
+  cardToken: string,
   notBeforeMs: number | undefined,
 ) => Promise<NowPlayingLocateResult>;
+
+/**
+ * Generates the per-send-attempt correlation token embedded in V2 card
+ * payloads. Injectable for deterministic tests; the default mixes the
+ * listener id with a random UUID so tokens are unique per attempt and
+ * still self-describing in logs.
+ */
+type CardTokenFn = (userId: string) => string;
+
+const defaultCardToken: CardTokenFn = (userId) => `np1-${userId}-${randomUUID()}`;
 
 export type NowPlayingHandlerDependencies = {
   store: NowPlayingStore;
@@ -92,6 +108,7 @@ export type NowPlayingHandlerDependencies = {
   editEmbed?: EditEmbedFn;
   deleteEmbed?: DeleteEmbedFn;
   locateEmbed?: LocateEmbedFn;
+  cardToken?: CardTokenFn;
   now?: () => number;
 };
 
@@ -125,6 +142,7 @@ export function createSpotifyNowPlayingHandler(
   const editEmbed = deps.editEmbed;
   const deleteEmbed = deps.deleteEmbed;
   const locateEmbed = deps.locateEmbed;
+  const newCardToken = deps.cardToken ?? defaultCardToken;
   const now = deps.now ?? (() => Date.now());
 
   /**
@@ -160,20 +178,19 @@ export function createSpotifyNowPlayingHandler(
   /**
    * Reconcile an unresolved send (`sendUnknown` with no tracked id): a
    * previous send may have created a card Discord acknowledged but the
-   * response never reached us. Locate it in the target channel —
+   * response never reached us. Locate it in the target channel by its
+   * per-attempt `cardToken` — the only identity proof that cannot be
+   * forged by another listener's card or broken by a rename —
    * `"found"` adopts the id so edit/delete reach it, `"absent"` proves
    * no orphan exists so resending is safe, `"unknown"` keeps resend
-   * suppressed. A missing/failed locator always resolves to `"unknown"`
-   * — the safe side.
+   * suppressed. A missing token, missing/failed locator, or thrown scan
+   * always resolves to `"unknown"` — the safe side.
    */
-  async function locateCard(
-    entry: StoredNowPlaying,
-    displayName: string,
-  ): Promise<NowPlayingLocateResult> {
-    if (!locateEmbed) {
+  async function locateCard(entry: StoredNowPlaying): Promise<NowPlayingLocateResult> {
+    if (!locateEmbed || !entry.cardToken) {
       return { kind: "unknown" };
     }
-    return locateEmbed(entry.userId, displayName, entry.unresolvedSendAt).catch(
+    return locateEmbed(entry.userId, entry.cardToken, entry.unresolvedSendAt).catch(
       (): NowPlayingLocateResult => ({ kind: "unknown" }),
     );
   }
@@ -208,6 +225,15 @@ export function createSpotifyNowPlayingHandler(
     let sendUnknown =
       existing !== undefined && existing.embedMessageId === null && existing.sendUnknown === true;
 
+    // The card's correlation token: edits reuse the entry's token so the
+    // tracked card keeps its identity; every new SEND attempt mints a
+    // fresh token so two attempts can never share a reconciliation
+    // trace. `dispatchedToken` records the token actually embedded in
+    // the payload handed to Discord — it is stored only when a write
+    // was attempted, so a suppressed pass never overwrites the token of
+    // a still-unresolved send.
+    let dispatchedToken: string | undefined;
+
     if (sendUnknown && existing?.stopping === true) {
       // Resume after stop/stale: the unresolved state survived as a
       // tombstone, so reconcile BEFORE any resend decision — this is
@@ -216,7 +242,7 @@ export function createSpotifyNowPlayingHandler(
       // `found` adopts the orphan's id (it is then edited in place like
       // any tracked card — never duplicated); `absent` proves no orphan
       // exists inside the bounded window; `unknown` stays suppressed.
-      const located = await locateCard(existing, input.displayName);
+      const located = await locateCard(existing);
       if (located.kind === "found") {
         embedMessageId = located.messageId;
         sendUnknown = false;
@@ -225,17 +251,20 @@ export function createSpotifyNowPlayingHandler(
       }
     }
 
-    const payload = formatNowPlayingCard(track, listener);
-
     if (embedMessageId) {
       if (editEmbed) {
-        const outcome = await editEmbed(input.userId, embedMessageId, payload).catch(
-          (): NowPlayingCardOutcome => "unknown",
-        );
+        const editToken = existing?.cardToken ?? newCardToken(input.userId);
+        dispatchedToken = editToken;
+        const outcome = await editEmbed(
+          input.userId,
+          embedMessageId,
+          formatNowPlayingCard(track, listener, editToken),
+        ).catch((): NowPlayingCardOutcome => "unknown");
         if (outcome === "missing") {
           // Confirmed gone: the old card cannot orphan, so a replacement
           // is safe.
           embedMessageId = null;
+          dispatchedToken = undefined;
         } else if (outcome === "unknown") {
           // The old card may still exist. Keep tracking its id — stop and
           // stale cleanup will still reach it — and retry the write on
@@ -247,9 +276,13 @@ export function createSpotifyNowPlayingHandler(
       }
     }
     if (!embedMessageId && !cardPending && !sendUnknown && sendEmbed) {
-      const result = await sendEmbed(input.userId, payload, listener).catch(
-        (): NowPlayingSendResult => ({ kind: "unknown" }),
-      );
+      const sendToken = newCardToken(input.userId);
+      dispatchedToken = sendToken;
+      const result = await sendEmbed(
+        input.userId,
+        formatNowPlayingCard(track, listener, sendToken),
+        listener,
+      ).catch((): NowPlayingSendResult => ({ kind: "unknown" }));
       if (result.kind === "sent") {
         embedMessageId = result.messageId;
       } else {
@@ -278,6 +311,7 @@ export function createSpotifyNowPlayingHandler(
           ? (existing.unresolvedSendAt ?? timestamp)
           : timestamp
         : undefined,
+      cardToken: dispatchedToken ?? existing?.cardToken,
       lastUpdatedAt: timestamp,
     };
     store.set(entry);
@@ -303,7 +337,7 @@ export function createSpotifyNowPlayingHandler(
     let locatedOrphan = false;
 
     if (messageId === null && entry.sendUnknown === true) {
-      const located = await locateCard(entry, entry.displayName);
+      const located = await locateCard(entry);
       if (located.kind === "found") {
         // Adopt the orphan's id: it becomes an ordinary tracked
         // reference, deleted below like any known card.
