@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   createSpotifyNowPlayingHandler,
+  type NowPlayingLocateResult,
   type NowPlayingSendResult,
   type PresenceUpdateInput,
 } from "../../src/features/spotify/handler.js";
@@ -597,5 +598,218 @@ describe("spotify now-playing per-user serialization", () => {
 
     expect(store.get("user-1")?.embedMessageId).toBe("msg-a");
     expect(store.get("user-2")?.embedMessageId).toBe("msg-b");
+  });
+});
+
+describe("spotify now-playing unresolved send reconciliation", () => {
+  const noTrack = { type: ActivityType.Playing, name: "VS Code" };
+
+  it("stop reconciles the unresolved send: a located orphan is deleted, never orphaned", async () => {
+    const sendEmbed = vi.fn(async () => ({ kind: "unknown" as const }));
+    const editEmbed = vi.fn(async () => "ok" as const);
+    const deleteEmbed = vi.fn(async () => "ok" as const);
+    const locateEmbed = vi.fn(async () => ({ kind: "found" as const, messageId: "orphan-1" }));
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({
+      store,
+      sendEmbed,
+      editEmbed,
+      deleteEmbed,
+      locateEmbed,
+    });
+
+    await handler.onPresenceUpdate(presence());
+    expect(store.get("user-1")?.sendUnknown).toBe(true);
+    expect(store.get("user-1")?.unresolvedSendAt).toEqual(expect.any(Number));
+
+    // The counterexample from the re-audit: stop must NOT drop the only
+    // record of a possibly-existing card.
+    const stopped = await handler.stopFor("user-1", "ended");
+    expect(stopped?.kind).toBe("removed");
+    expect(locateEmbed).toHaveBeenCalledWith("user-1", "alice", expect.any(Number));
+    // The located orphan is deleted through its adopted id.
+    expect(deleteEmbed).toHaveBeenCalledWith("user-1", "orphan-1");
+    expect(store.get("user-1")).toBeUndefined();
+
+    // Resume is a clean slate: a fresh send is safe because the orphan
+    // was proven located-and-deleted.
+    await handler.onPresenceUpdate(presence());
+    expect(sendEmbed).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a tombstone when reconciliation is inconclusive, then adopts the orphan on resume", async () => {
+    const sendEmbed = vi.fn(async () => ({ kind: "unknown" as const }));
+    const editEmbed = vi.fn(async () => "ok" as const);
+    const deleteEmbed = vi.fn(async () => "ok" as const);
+    const locateEmbed = vi
+      .fn<
+        () => Promise<
+          { kind: "found"; messageId: string } | { kind: "absent" } | { kind: "unknown" }
+        >
+      >()
+      .mockResolvedValueOnce({ kind: "unknown" })
+      .mockResolvedValueOnce({ kind: "unknown" })
+      .mockResolvedValue({ kind: "found", messageId: "orphan-1" });
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({
+      store,
+      sendEmbed,
+      editEmbed,
+      deleteEmbed,
+      locateEmbed,
+    });
+
+    await handler.onPresenceUpdate(presence());
+    await handler.onPresenceUpdate(presence({ activities: [noTrack] }));
+
+    // Stop could not prove the outcome: the unresolved state survives
+    // as a stopping tombstone instead of being discarded.
+    const tombstone = store.get("user-1");
+    expect(tombstone?.stopping).toBe(true);
+    expect(tombstone?.sendUnknown).toBe(true);
+    expect(tombstone?.embedMessageId).toBeNull();
+
+    // Prune retries the reconciliation every pass while inconclusive.
+    const pruned = await handler.pruneStale();
+    expect(pruned).toHaveLength(1);
+    expect(store.get("user-1")?.stopping).toBe(true);
+
+    // Resume: the scan now finds the orphan — its id is adopted and the
+    // card is edited in place. No resend, no duplicate.
+    const resumed = await handler.onPresenceUpdate(presence());
+    expect(resumed.kind).toBe("started");
+    expect(editEmbed).toHaveBeenCalledWith("user-1", "orphan-1", expect.anything());
+    expect(sendEmbed).toHaveBeenCalledTimes(1);
+    const entry = store.get("user-1");
+    expect(entry?.embedMessageId).toBe("orphan-1");
+    expect(entry?.sendUnknown).toBeUndefined();
+    expect(entry?.stopping).toBeUndefined();
+    expect(entry?.cardPending).toBe(false);
+  });
+
+  it("resumes with a fresh send only after the scan proves no orphan exists", async () => {
+    const sendEmbed = vi
+      .fn<() => Promise<NowPlayingSendResult>>()
+      .mockResolvedValueOnce({ kind: "unknown" })
+      .mockResolvedValueOnce({ kind: "sent", messageId: "msg-9" });
+    const locateEmbed = vi
+      .fn<() => Promise<NowPlayingLocateResult>>()
+      .mockResolvedValue({ kind: "absent" });
+    const deleteEmbed = vi.fn(async () => "ok" as const);
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({
+      store,
+      sendEmbed,
+      deleteEmbed,
+      locateEmbed,
+    });
+
+    await handler.onPresenceUpdate(presence());
+    // Tombstone formed while the scan was inconclusive.
+    locateEmbed.mockResolvedValueOnce({ kind: "unknown" });
+    await handler.onPresenceUpdate(presence({ activities: [noTrack] }));
+    expect(store.get("user-1")?.stopping).toBe(true);
+
+    // On resume the bounded scan proves absence — resend is safe.
+    const resumed = await handler.onPresenceUpdate(presence());
+    expect(resumed.kind).toBe("started");
+    expect(sendEmbed).toHaveBeenCalledTimes(2);
+    expect(store.get("user-1")?.embedMessageId).toBe("msg-9");
+    expect(deleteEmbed).not.toHaveBeenCalled();
+  });
+
+  it("keeps resend suppressed while reconciliation stays unknown — no unconditional resend", async () => {
+    const sendEmbed = vi.fn(async () => ({ kind: "unknown" as const }));
+    const locateEmbed = vi.fn(async () => ({ kind: "unknown" as const }));
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({ store, sendEmbed, locateEmbed });
+
+    await handler.onPresenceUpdate(presence());
+    await handler.onPresenceUpdate(presence({ activities: [noTrack] }));
+    expect(store.get("user-1")?.stopping).toBe(true);
+
+    // Resume with the scan still inconclusive: the user is tracked but
+    // NO card is posted — suppression beats a possible duplicate.
+    const resumed = await handler.onPresenceUpdate(presence());
+    expect(resumed.kind).toBe("started");
+    expect(sendEmbed).toHaveBeenCalledTimes(1);
+    const entry = store.get("user-1");
+    expect(entry?.embedMessageId).toBeNull();
+    expect(entry?.sendUnknown).toBe(true);
+    expect(entry?.cardPending).toBe(true);
+    // The entry is live again (not stopping) but stays suppressed.
+    expect(entry?.stopping).toBeUndefined();
+  });
+
+  it("retains the adopted orphan id when its delete outcome is unknown", async () => {
+    const sendEmbed = vi.fn(async () => ({ kind: "unknown" as const }));
+    const deleteEmbed = vi
+      .fn<() => Promise<"ok" | "missing" | "unknown">>()
+      .mockResolvedValueOnce("unknown")
+      .mockResolvedValue("ok");
+    const locateEmbed = vi.fn(async () => ({ kind: "found" as const, messageId: "orphan-1" }));
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({
+      store,
+      sendEmbed,
+      deleteEmbed,
+      locateEmbed,
+    });
+
+    await handler.onPresenceUpdate(presence());
+    const stopped = await handler.stopFor("user-1", "ended");
+    expect(stopped?.kind).toBe("removed");
+    if (stopped?.kind === "removed") {
+      expect(stopped.cleanupPending).toBe(true);
+    }
+
+    // The tombstone now carries the ADOPTED id — later deletes target it
+    // directly and never need the locator again.
+    const pending = store.get("user-1");
+    expect(pending?.embedMessageId).toBe("orphan-1");
+    expect(pending?.stopping).toBe(true);
+    expect(pending?.sendUnknown).toBeUndefined();
+
+    const retried = await handler.stopFor("user-1", "ended");
+    expect(retried?.kind).toBe("removed");
+    expect(deleteEmbed).toHaveBeenLastCalledWith("user-1", "orphan-1");
+    expect(locateEmbed).toHaveBeenCalledTimes(1);
+    expect(store.get("user-1")).toBeUndefined();
+  });
+
+  it("drops the entry without deleting when the scan proves absence at stop", async () => {
+    const sendEmbed = vi.fn(async () => ({ kind: "unknown" as const }));
+    const deleteEmbed = vi.fn(async () => "ok" as const);
+    const locateEmbed = vi.fn(async () => ({ kind: "absent" as const }));
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({
+      store,
+      sendEmbed,
+      deleteEmbed,
+      locateEmbed,
+    });
+
+    await handler.onPresenceUpdate(presence());
+    const stopped = await handler.stopFor("user-1", "ended");
+    expect(stopped?.kind).toBe("removed");
+    if (stopped?.kind === "removed") {
+      expect(stopped.cleanupPending).toBe(false);
+    }
+    // Proven absence: nothing to delete, entry released immediately.
+    expect(deleteEmbed).not.toHaveBeenCalled();
+    expect(store.get("user-1")).toBeUndefined();
+  });
+
+  it("treats a missing locator as unknown — fail-safe suppression", async () => {
+    const sendEmbed = vi.fn(async () => ({ kind: "unknown" as const }));
+    const store = new NowPlayingStore(60_000);
+    const handler = createSpotifyNowPlayingHandler({ store, sendEmbed });
+
+    await handler.onPresenceUpdate(presence());
+    await handler.onPresenceUpdate(presence({ activities: [noTrack] }));
+    // No locateEmbed dep: the unresolved state still survives as a
+    // tombstone rather than being discarded.
+    expect(store.get("user-1")?.stopping).toBe(true);
+    expect(store.get("user-1")?.sendUnknown).toBe(true);
   });
 });
