@@ -69,7 +69,11 @@ describe("formatNowPlayingCard", () => {
     }
   });
 
-  it("embeds the card correlation token as a subtext line", () => {
+  it("embeds the card correlation token as a dedicated subtext component at a fixed index", () => {
+    const components = cardComponents(baseTrack);
+    const tokenComponent = components[1] as { type: number; content?: string } | undefined;
+    expect(tokenComponent?.type).toBe(ComponentType.TextDisplay);
+    expect(tokenComponent?.content).toBe(`-# ${cardToken}`);
     const text = cardText(baseTrack);
     expect(text).toContain(`-# ${cardToken}`);
   });

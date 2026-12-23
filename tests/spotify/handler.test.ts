@@ -617,7 +617,7 @@ describe("spotify now-playing unresolved send reconciliation", () => {
       editEmbed,
       deleteEmbed,
       locateEmbed,
-      cardToken: (userId) => `tok-${userId}-1`,
+      cardToken: () => "tok-user-1-1",
     });
 
     await handler.onPresenceUpdate(presence());
@@ -827,7 +827,7 @@ describe("spotify now-playing unresolved send reconciliation", () => {
       store,
       sendEmbed,
       locateEmbed,
-      cardToken: (userId) => `tok-${userId}-fixed`,
+      cardToken: () => "tok-user-1-fixed",
     });
 
     await handler.onPresenceUpdate(presence());
