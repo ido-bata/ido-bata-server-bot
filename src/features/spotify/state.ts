@@ -30,8 +30,22 @@ export type StoredNowPlaying = {
    * so automatic resend is suppressed to avoid posting a duplicate; the
    * flag clears only when the entry is removed (stop/stale) or a later
    * confirmed send/edit establishes a tracked reference.
+   *
+   * The flag SURVIVES stop/stale: `remove` keeps the entry as a
+   * `stopping` tombstone instead of dropping the only record of a
+   * possibly-existing card, and the next presence update or cleanup
+   * pass reconciles through `locateEmbed` — adopt the found card's id,
+   * prove absence and resend safely, or stay suppressed while the
+   * outcome remains unknown.
    */
   sendUnknown?: boolean;
+  /**
+   * Timestamp (ms) of the first unknown-outcome send, set together with
+   * `sendUnknown`. Bounds the reconciliation scan window: a card created
+   * by that send cannot be older than this instant (minus clock skew),
+   * so a bounded channel scan can prove absence instead of guessing.
+   */
+  unresolvedSendAt?: number;
   lastUpdatedAt: number;
 };
 

@@ -42,6 +42,23 @@ export type NowPlayingSendResult =
   | { kind: "unsent" }
   | { kind: "unknown" };
 
+/**
+ * Outcome of scanning the target channel for a possibly-untracked card
+ * left by an unknown-outcome send:
+ * - `"found"`: a matching bot-authored now-playing card exists; its id
+ *   can be adopted so edit/delete reach it like any tracked card.
+ * - `"absent"`: the bounded scan PROVED no such card exists (the window
+ *   covers the whole period since the unknown send), so resending is
+ *   safe — no orphan can be duplicated.
+ * - `"unknown"`: the scan could not prove either way (channel
+ *   unresolvable, fetch failed, window truncated, missing bound). The
+ *   caller must stay suppressed rather than risk a duplicate card.
+ */
+export type NowPlayingLocateResult =
+  | { kind: "found"; messageId: string }
+  | { kind: "absent" }
+  | { kind: "unknown" };
+
 type SendEmbedFn = (
   userId: string,
   payload: NowPlayingMessagePayload,
@@ -56,11 +73,25 @@ type EditEmbedFn = (
 
 type DeleteEmbedFn = (userId: string, messageId: string) => Promise<NowPlayingCardDeleteResult>;
 
+/**
+ * Reconciliation scan for an untracked card: `notBeforeMs` is the
+ * `unresolvedSendAt` bound — the orphan cannot be older than that
+ * instant, so the implementation may restrict the channel scan to
+ * messages newer than it (minus clock skew) and treat an empty result
+ * as proven absence.
+ */
+type LocateEmbedFn = (
+  userId: string,
+  displayName: string,
+  notBeforeMs: number | undefined,
+) => Promise<NowPlayingLocateResult>;
+
 export type NowPlayingHandlerDependencies = {
   store: NowPlayingStore;
   sendEmbed?: SendEmbedFn;
   editEmbed?: EditEmbedFn;
   deleteEmbed?: DeleteEmbedFn;
+  locateEmbed?: LocateEmbedFn;
   now?: () => number;
 };
 
@@ -93,6 +124,7 @@ export function createSpotifyNowPlayingHandler(
   const sendEmbed = deps.sendEmbed;
   const editEmbed = deps.editEmbed;
   const deleteEmbed = deps.deleteEmbed;
+  const locateEmbed = deps.locateEmbed;
   const now = deps.now ?? (() => Date.now());
 
   /**
@@ -125,6 +157,27 @@ export function createSpotifyNowPlayingHandler(
     return { userId: input.userId, displayName: input.displayName };
   }
 
+  /**
+   * Reconcile an unresolved send (`sendUnknown` with no tracked id): a
+   * previous send may have created a card Discord acknowledged but the
+   * response never reached us. Locate it in the target channel —
+   * `"found"` adopts the id so edit/delete reach it, `"absent"` proves
+   * no orphan exists so resending is safe, `"unknown"` keeps resend
+   * suppressed. A missing/failed locator always resolves to `"unknown"`
+   * — the safe side.
+   */
+  async function locateCard(
+    entry: StoredNowPlaying,
+    displayName: string,
+  ): Promise<NowPlayingLocateResult> {
+    if (!locateEmbed) {
+      return { kind: "unknown" };
+    }
+    return locateEmbed(entry.userId, displayName, entry.unresolvedSendAt).catch(
+      (): NowPlayingLocateResult => ({ kind: "unknown" }),
+    );
+  }
+
   async function start(
     input: PresenceUpdateInput,
     track: SpotifyTrack,
@@ -154,6 +207,24 @@ export function createSpotifyNowPlayingHandler(
     // edit establishes `embedMessageId` and clears the suppression.
     let sendUnknown =
       existing !== undefined && existing.embedMessageId === null && existing.sendUnknown === true;
+
+    if (sendUnknown && existing?.stopping === true) {
+      // Resume after stop/stale: the unresolved state survived as a
+      // tombstone, so reconcile BEFORE any resend decision — this is
+      // the only start path that scans, keeping continuously-active
+      // suppressed entries from scanning on every presence update.
+      // `found` adopts the orphan's id (it is then edited in place like
+      // any tracked card — never duplicated); `absent` proves no orphan
+      // exists inside the bounded window; `unknown` stays suppressed.
+      const located = await locateCard(existing, input.displayName);
+      if (located.kind === "found") {
+        embedMessageId = located.messageId;
+        sendUnknown = false;
+      } else if (located.kind === "absent") {
+        sendUnknown = false;
+      }
+    }
+
     const payload = formatNowPlayingCard(track, listener);
 
     if (embedMessageId) {
@@ -189,6 +260,7 @@ export function createSpotifyNowPlayingHandler(
       }
     }
     cardPending = cardPending || embedMessageId === null;
+    const unresolved = embedMessageId === null && sendUnknown;
 
     const entry: StoredNowPlaying = {
       userId: input.userId,
@@ -197,7 +269,15 @@ export function createSpotifyNowPlayingHandler(
       track,
       embedMessageId,
       cardPending,
-      sendUnknown: embedMessageId === null && sendUnknown ? true : undefined,
+      sendUnknown: unresolved ? true : undefined,
+      // Preserve the ORIGINAL unknown-send instant so the reconciliation
+      // window keeps covering the orphan's creation time; a fresh unknown
+      // send stamps now().
+      unresolvedSendAt: unresolved
+        ? existing?.sendUnknown === true
+          ? (existing.unresolvedSendAt ?? timestamp)
+          : timestamp
+        : undefined,
       lastUpdatedAt: timestamp,
     };
     store.set(entry);
@@ -207,22 +287,69 @@ export function createSpotifyNowPlayingHandler(
 
   /**
    * Remove the listener's tracking. The store reference is only dropped
-   * once the card delete is CONFIRMED (`"ok"`) or the message is proven
-   * missing (`"missing"`). On `"unknown"` the entry stays with
-   * `stopping: true` so prune passes and later presence updates keep
-   * retrying the delete — the card can never be orphaned by a lost
-   * response.
+   * once every possibly-existing card is CONFIRMED gone: a known id
+   * needs `"ok"`/`"missing"` from delete, and an unresolved send
+   * (`sendUnknown`, no id) must first be reconciled — a located orphan
+   * is deleted through its adopted id, proven absence drops the entry,
+   * and an inconclusive scan keeps a `stopping` tombstone so prune
+   * passes and later presence updates keep retrying. The unresolved
+   * state is never silently discarded while an orphan may exist.
    */
   async function remove(
     entry: StoredNowPlaying,
     reason: StopReason,
   ): Promise<NowPlayingHandlerResult> {
-    if (entry.embedMessageId && deleteEmbed) {
-      const outcome = await deleteEmbed(entry.userId, entry.embedMessageId).catch(
+    let messageId = entry.embedMessageId;
+    let locatedOrphan = false;
+
+    if (messageId === null && entry.sendUnknown === true) {
+      const located = await locateCard(entry, entry.displayName);
+      if (located.kind === "found") {
+        // Adopt the orphan's id: it becomes an ordinary tracked
+        // reference, deleted below like any known card.
+        messageId = located.messageId;
+        locatedOrphan = true;
+      } else if (located.kind === "absent") {
+        // The bounded scan proved no orphan exists — nothing to delete.
+        store.delete(entry.userId);
+        return { kind: "removed", entry, reason, cleanupPending: false };
+      } else {
+        // Still unproven: keep the tombstone so the unresolved state
+        // survives this stop/stale and is retried on later passes.
+        const pending: StoredNowPlaying = { ...entry, stopping: true };
+        store.set(pending);
+        return { kind: "removed", entry: pending, reason, cleanupPending: true };
+      }
+    }
+
+    if (messageId !== null && (deleteEmbed || locatedOrphan)) {
+      if (!deleteEmbed) {
+        // A located orphan without a deleter wired: retain the adopted
+        // reference rather than dropping the only handle on a card
+        // known to exist.
+        const pending: StoredNowPlaying = {
+          ...entry,
+          embedMessageId: messageId,
+          stopping: true,
+          sendUnknown: undefined,
+          unresolvedSendAt: undefined,
+        };
+        store.set(pending);
+        return { kind: "removed", entry: pending, reason, cleanupPending: true };
+      }
+      const outcome = await deleteEmbed(entry.userId, messageId).catch(
         (): NowPlayingCardDeleteResult => "unknown",
       );
       if (outcome === "unknown") {
-        const pending: StoredNowPlaying = { ...entry, stopping: true };
+        const pending: StoredNowPlaying = {
+          ...entry,
+          embedMessageId: messageId,
+          stopping: true,
+          // Once an id is tracked the send outcome is resolved — the
+          // remaining question is only whether the delete lands.
+          sendUnknown: locatedOrphan ? undefined : entry.sendUnknown,
+          unresolvedSendAt: locatedOrphan ? undefined : entry.unresolvedSendAt,
+        };
         store.set(pending);
         return { kind: "removed", entry: pending, reason, cleanupPending: true };
       }
