@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - **Fixed** — bug fixes
 - **Security** — vulnerability fixes
 
-## [0.4.0] - 2026-12-22
+## [0.4.0] - 2026-12-23
 
 Discord Components V2 対応リリース。主要な読み取り系コマンドを V2 カード/折りたたみ表示へ移行し、告知作成・Spotify 再生状況・タイムキーパー操作・カレンダー一覧の操作性を改善した。
 

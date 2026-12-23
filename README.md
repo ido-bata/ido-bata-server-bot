@@ -1,6 +1,6 @@
 # ido-bata-server-bot
 
-Discord server bot for local development first, with future hosted deployment.
+Discord server bot. Runs locally via Bun/tsx or as a container; the production deployment is hosted on Altare App Hosting (see [`docs/altare-migration.md`](./docs/altare-migration.md)).
 
 ## Setup
 
@@ -58,16 +58,14 @@ Validation lives in `src/config.ts` (Zod). The bot refuses to start with a clear
 - Avoid using an invite URL with `permissions=8` unless you intentionally want full administrator access.
 - For early development, invite the bot with only the permissions it currently needs.
 
-## Current scope
+## Features
 
-- Environment variable validation
-- Discord client bootstrap with intents for:
-  - guild events
-  - message reactions
-  - message content
-  - voice state tracking
+- **Slash commands**: `/ping`, `/help`, `/privacy` (consent status/delete), `/announce` (draft → preview → post with accent color), `/timekeeper` (daily pomodoro-style stage session + `/timekeeper next` status panel), `/calendar` (iCal-backed event list), `/role` management, `/poll`, `/remind`, `/birthday`, `/anon` (consent-gated anonymous repost)
+- **Discord Components V2**: read-mostly surfaces (`/help`, `/privacy`, `/announce`, Spotify now-playing, `/timekeeper next`, `/calendar list`) render as V2 cards, collapsibles, and paginated lists — see `src/lib/components/`
+- **Event-driven**: reaction roles, welcome messages, starboard, scheduled announcements, GitHub webhook → Discord embeds, game-activity presence summary, Spotify now-playing cards, member/message audit logs
+- **Operations**: health (`/health`, `/ready`) and Prometheus-format metrics endpoints, state snapshots (AES-256-GCM), config hot-reload, structured JSON logging with an optional Ink TUI dashboard (`BOT_TUI`)
 
-Next, feature handlers can be added for reaction roles, pinned templates, and voice timers.
+Feature configuration lives in `src/features/<name>/config.ts`; placeholder Discord IDs must be replaced with real ones before a feature does anything.
 
 ## Reaction roles
 
