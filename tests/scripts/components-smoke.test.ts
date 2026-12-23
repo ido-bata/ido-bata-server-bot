@@ -9,6 +9,7 @@ import {
   SMOKE_EXPECTED_COLOR,
   SmokeHarness,
   type SmokeInteraction,
+  SmokeRunController,
 } from "../../src/scripts/components-smoke.js";
 import { collectComponentText } from "../lib/component-text.js";
 
@@ -66,15 +67,42 @@ describe("ComponentsSmokeVerifier ownership", () => {
         userId: "user-1",
       }),
     ).toBe(true);
+    verifier.markModalOpened("user-1");
     expect(
       verifier.owns({
         kind: "modalSubmit",
         customId: verifier.modalSubmitId,
+        messageId: MESSAGE,
         channelId: CHANNEL,
         guildId: GUILD,
         userId: "user-1",
       }),
     ).toBe(true);
+  });
+
+  it("rejects modal submits from another user, message, or modal", () => {
+    const verifier = makeVerifier();
+    verifier.markSent(MESSAGE);
+    verifier.markModalOpened("user-1");
+    const submit = {
+      kind: "modalSubmit" as const,
+      customId: verifier.modalSubmitId,
+      messageId: MESSAGE,
+      channelId: CHANNEL,
+      guildId: GUILD,
+      userId: "user-1",
+    };
+    expect(verifier.owns(submit)).toBe(true);
+    // A different user cannot satisfy this run's modal.
+    expect(verifier.owns({ ...submit, userId: "user-2" })).toBe(false);
+    // A submit bound to a different message is not this run's modal.
+    expect(verifier.owns({ ...submit, messageId: "msg-other" })).toBe(false);
+    // A different modal custom_id under the same run prefix is rejected.
+    expect(verifier.owns({ ...submit, customId: `${verifier.menuPrefix}x` })).toBe(false);
+    // Without an opened modal, no submit is owned.
+    const unopened = makeVerifier();
+    unopened.markSent(MESSAGE);
+    expect(unopened.owns(submit)).toBe(false);
   });
 
   it("rejects interactions from a different run, message, channel or guild", () => {
@@ -152,33 +180,37 @@ describe("ComponentsSmokeVerifier send/edit verification", () => {
 });
 
 describe("ComponentsSmokeVerifier modal color check", () => {
-  it("passes with the expected default color and records custom values distinctly", () => {
+  it("passes only with the exact expected color value", () => {
     const verifier = makeVerifier();
     verifier.markSent(MESSAGE);
-    verifier.markModalOpened();
+    verifier.markModalOpened("user-1");
     const result = verifier.evaluateColorSubmit(fieldsWithColor(SMOKE_EXPECTED_COLOR));
     expect(result.pass).toBe(true);
-    expect(result.detail).toContain("expected default");
+    expect(result.detail).toContain("expected");
+  });
 
-    const custom = makeVerifier();
-    custom.markSent(MESSAGE);
-    custom.markModalOpened();
-    const customResult = custom.evaluateColorSubmit(fieldsWithColor(0x123456));
-    expect(customResult.pass).toBe(true);
-    expect(customResult.detail).toContain("custom value");
-    expect(customResult.detail).toContain("123456");
+  it("fails a non-null color that differs from the expected value", () => {
+    const verifier = makeVerifier();
+    verifier.markSent(MESSAGE);
+    verifier.markModalOpened("user-1");
+    const result = verifier.evaluateColorSubmit(fieldsWithColor(0x123456));
+    expect(result.pass).toBe(false);
+    expect(result.detail).toContain("123456");
+    expect(result.detail).toContain("expected");
+    // First verdict wins — the wrong color cannot be overwritten by PASS.
+    expect(verifier.status().results.modal?.pass).toBe(false);
   });
 
   it("records an unset (null) color distinctly without passing", () => {
     const verifier = makeVerifier();
     verifier.markSent(MESSAGE);
-    verifier.markModalOpened();
+    verifier.markModalOpened("user-1");
     const result = verifier.evaluateColorSubmit(fieldsWithColor(null));
     expect(result.pass).toBe(false);
     expect(result.detail).toContain("unset");
     expect(verifier.status().ignored.join(" ")).toContain("unset");
     // The modal can be reopened and resubmitted.
-    verifier.markModalOpened();
+    verifier.markModalOpened("user-1");
     expect(verifier.evaluateColorSubmit(fieldsWithColor(SMOKE_EXPECTED_COLOR)).pass).toBe(true);
   });
 
@@ -211,7 +243,7 @@ describe("ComponentsSmokeVerifier menu + completion", () => {
         components: buildSmokeComponents(makeVerifier(), "## V2 smoke — page 2"),
       }),
     );
-    verifier.markModalOpened();
+    verifier.markModalOpened("user-1");
     verifier.evaluateColorSubmit(fieldsWithColor(SMOKE_EXPECTED_COLOR));
     expect(verifier.complete).toBe(false);
     verifier.verifyMenuAction({
@@ -320,5 +352,131 @@ describe("smoke payload shape", () => {
     expect(text).toContain(`## V2 smoke — page 1 (${RUN})`);
     expect(text).toContain("container body");
     expect(text).toContain("alpha body");
+  });
+});
+
+describe("SmokeRunController completion ordering", () => {
+  function makeController() {
+    const verifier = makeVerifier();
+    verifier.markSent(MESSAGE);
+    const finish = vi.fn(async (code: number) => code);
+    const exited: number[] = [];
+    const controller = new SmokeRunController(verifier, finish, (code) => exited.push(code));
+    const ops = {
+      applyPageEdit: vi.fn(async () =>
+        fakeRawMessage({
+          components: buildSmokeComponents(makeVerifier(), "## V2 smoke — page 2"),
+        }),
+      ),
+      openColorModal: vi.fn(async () => undefined),
+      reply: vi.fn(async () => undefined),
+    };
+    return { verifier, controller, finish, exited, ops };
+  }
+
+  function interactions(verifier: ComponentsSmokeVerifier) {
+    return {
+      pageButton: buttonIx(verifier, "page"),
+      colorButton: buttonIx(verifier, "color"),
+      menu: {
+        kind: "menuAction" as const,
+        customId: verifier.menuItemId,
+        messageId: MESSAGE,
+        channelId: CHANNEL,
+        guildId: GUILD,
+        userId: "user-1",
+      },
+      modalSubmit: {
+        kind: "modalSubmit" as const,
+        customId: verifier.modalSubmitId,
+        messageId: MESSAGE,
+        channelId: CHANNEL,
+        guildId: GUILD,
+        userId: "user-1",
+        fields: fieldsWithColor(SMOKE_EXPECTED_COLOR),
+      },
+    };
+  }
+
+  it("reaches finish(0) when edit is the LAST check — every ordering works", async () => {
+    // Regression: previously only menu/modal paths consulted `complete`,
+    // so an edit-last ordering ran to the timeout with all checks green.
+    const { verifier, controller, finish, exited, ops } = makeController();
+    const ix = interactions(verifier);
+    controller.noteSentVerified(fakeRawMessage());
+    await controller.handleButton(ix.colorButton, ops);
+    await controller.handleModalSubmit(ix.modalSubmit, ops);
+    await controller.handleMenuAction(ix.menu, ops);
+    expect(finish).not.toHaveBeenCalled();
+    await controller.handleButton(ix.pageButton, ops);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith(0);
+    await controller.completion;
+    expect(exited).toEqual([0]);
+  });
+
+  it("completes for the send→modal→menu→edit ordering too", async () => {
+    const { verifier, controller, finish, ops } = makeController();
+    const ix = interactions(verifier);
+    controller.noteSentVerified(fakeRawMessage());
+    await controller.handleButton(ix.colorButton, ops);
+    await controller.handleModalSubmit(ix.modalSubmit, ops);
+    await controller.handleMenuAction(ix.menu, ops);
+    await controller.handleButton(ix.pageButton, ops);
+    expect(finish).toHaveBeenCalledWith(0);
+    expect(verifier.complete).toBe(true);
+  });
+
+  it("does not finish early and ignores foreign interactions", async () => {
+    const { verifier, controller, finish, ops } = makeController();
+    const ix = interactions(verifier);
+    await controller.handleButton({ ...ix.pageButton, messageId: "foreign" }, ops);
+    await controller.handleModalSubmit({ ...ix.modalSubmit, userId: "user-2" }, ops);
+    expect(finish).not.toHaveBeenCalled();
+    expect(verifier.complete).toBe(false);
+  });
+});
+
+describe("SmokeHarness shared completion", () => {
+  it("a second finish during cleanup awaits the same promise — exit cannot overtake cleanup", async () => {
+    let releaseDelete!: () => void;
+    const deleteGate = new Promise<void>((res) => {
+      releaseDelete = res;
+    });
+    const deleted: string[] = [];
+    const destroyed = vi.fn();
+    const verifier = makeVerifier();
+    const harness = new SmokeHarness(
+      {
+        verifier,
+        deleteMessage: async (id: string) => {
+          await deleteGate;
+          deleted.push(id);
+        },
+        destroyClient: destroyed,
+        log: () => undefined,
+        exit: () => undefined,
+      },
+      60_000,
+    );
+    harness.markSent(MESSAGE);
+
+    const first = harness.finish(0);
+    // A concurrent finish(1) (e.g. the timeout path) must NOT resolve
+    // before the in-flight cleanup completes.
+    const second = harness.finish(1);
+    let secondResolved = false;
+    void second.then(() => {
+      secondResolved = true;
+    });
+    await Promise.resolve();
+    expect(secondResolved).toBe(false);
+    releaseDelete();
+    const [codeA, codeB] = await Promise.all([first, second]);
+    // First caller's code wins; both callers get the same result.
+    expect(codeA).toBe(0);
+    expect(codeB).toBe(0);
+    expect(deleted).toEqual([MESSAGE]);
+    expect(destroyed).toHaveBeenCalledTimes(1);
   });
 });
