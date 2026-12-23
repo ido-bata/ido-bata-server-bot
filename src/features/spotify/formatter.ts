@@ -29,6 +29,20 @@ export type NowPlayingListener = {
   displayName: string;
 };
 
+/**
+ * Shared card-token schema between the formatter (writer) and the
+ * locator (reader). The token lives in its OWN top-level TextDisplay at
+ * a fixed position — never inside headings, track text, or nested
+ * components — so reconciliation can verify content AND position by
+ * exact equality instead of substring matching arbitrary message text.
+ */
+export const CARD_TOKEN_COMPONENT_INDEX = 1;
+const CARD_TOKEN_DISPLAY_PREFIX = "-# ";
+
+export function cardTokenDisplayContent(cardToken: string): string {
+  return `${CARD_TOKEN_DISPLAY_PREFIX}${cardToken}`;
+}
+
 const SPOTIFY_TRACK_ID_PATTERN = /^[0-9A-Za-z]{22}$/;
 const SPOTIFY_TRACK_URL_PREFIX = "https://open.spotify.com/track/";
 
@@ -69,7 +83,9 @@ export function formatNowPlayingCard(
     // Correlation trace for orphan reconciliation: unique per send
     // attempt, independent of display name and track. Rendered as
     // subtext so it stays unobtrusive while remaining machine-readable.
-    textDisplayComponent(`-# ${cardToken}`),
+    // MUST stay at CARD_TOKEN_COMPONENT_INDEX — the locator verifies
+    // position and exact content.
+    textDisplayComponent(cardTokenDisplayContent(cardToken)),
   ];
   if (track.artworkUrl) {
     components.push(

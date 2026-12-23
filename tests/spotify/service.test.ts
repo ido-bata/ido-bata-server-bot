@@ -3,6 +3,7 @@ import { ActivityType, ChannelType, SnowflakeUtil } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
 
 import type { SpotifyConfig } from "../../src/features/spotify/config.js";
+import { cardTokenDisplayContent } from "../../src/features/spotify/formatter.js";
 import { createSpotifyNowPlayingHandler } from "../../src/features/spotify/handler.js";
 import {
   createSpotifyCardOps,
@@ -286,7 +287,7 @@ describe("createSpotifyCardOps locateEmbed", () => {
   function cardComponents(displayName: string, token: string | null): unknown[] {
     return [
       { type: 10, content: `**${displayName}** は今これを聴いています` },
-      ...(token === null ? [] : [{ type: 10, content: `-# ${token}` }]),
+      ...(token === null ? [] : [{ type: 10, content: cardTokenDisplayContent(token) }]),
       { type: 10, content: "[**Song**](https://open.spotify.com/track/x)\nArtist" },
     ];
   }
@@ -364,6 +365,103 @@ describe("createSpotifyCardOps locateEmbed", () => {
 
     await expect(ops.locateEmbed("user-1", TOKEN, NOT_BEFORE)).resolves.toEqual({
       kind: "absent",
+    });
+  });
+
+  it("rejects the token appearing inside arbitrary text — only the dedicated component counts", async () => {
+    // Full token string inside the heading and body text, but the
+    // dedicated slot carries a DIFFERENT token.
+    const embedded = fakeMessage("m1", {
+      author: { id: "bot-1" },
+      components: [
+        { type: 10, content: `**alice** は今これを聴いています ${TOKEN}` },
+        { type: 10, content: cardTokenDisplayContent("np1-user-9-other") },
+        { type: 10, content: `song called ${TOKEN}` },
+      ],
+    });
+    // Exact token text but at the WRONG position (index 0, no dedicated slot).
+    const wrongPosition = fakeMessage("m2", {
+      author: { id: "bot-1" },
+      components: [
+        { type: 10, content: cardTokenDisplayContent(TOKEN) },
+        { type: 10, content: "**alice** は今これを聴いています" },
+      ],
+    });
+    // Exact token text nested inside a section — not a top-level component.
+    const nested = fakeMessage("m3", {
+      author: { id: "bot-1" },
+      components: [
+        { type: 10, content: "**alice** は今これを聴いています" },
+        {
+          type: 9,
+          components: [{ type: 10, content: cardTokenDisplayContent(TOKEN) }],
+        },
+        { type: 10, content: "body" },
+      ],
+    });
+    const channel = locateChannel([embedded, wrongPosition, nested]);
+    const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
+
+    await expect(ops.locateEmbed("user-1", TOKEN, NOT_BEFORE)).resolves.toEqual({
+      kind: "absent",
+    });
+  });
+
+  it("rejects prefix/suffix variants of the dedicated token line", async () => {
+    const prefixed = fakeMessage("m1", {
+      author: { id: "bot-1" },
+      components: [
+        { type: 10, content: "**alice** は今これを聴いています" },
+        { type: 10, content: `-# x${TOKEN}` },
+        { type: 10, content: "body" },
+      ],
+    });
+    const suffixed = fakeMessage("m2", {
+      author: { id: "bot-1" },
+      components: [
+        { type: 10, content: "**alice** は今これを聴いています" },
+        { type: 10, content: `${cardTokenDisplayContent(TOKEN)} tail` },
+        { type: 10, content: "body" },
+      ],
+    });
+    const bareToken = fakeMessage("m3", {
+      author: { id: "bot-1" },
+      components: [
+        { type: 10, content: "**alice** は今これを聴いています" },
+        { type: 10, content: TOKEN },
+        { type: 10, content: "body" },
+      ],
+    });
+    const channel = locateChannel([prefixed, suffixed, bareToken]);
+    const ops = createSpotifyCardOps(fakeClient(channel), publicConfig);
+
+    await expect(ops.locateEmbed("user-1", TOKEN, NOT_BEFORE)).resolves.toEqual({
+      kind: "absent",
+    });
+  });
+
+  it("reports unknown when the scan hits the fetch limit — uniqueness cannot be proven", async () => {
+    // Exactly LOCATE_MESSAGE_LIMIT messages: the window may be truncated,
+    // so even a single token match is not proven unique → unknown, and
+    // absence is equally unprovable.
+    const filler = Array.from({ length: 100 }, (_, i) =>
+      fakeMessage(`f${i}`, { author: { id: "bot-1" }, components: [] }),
+    );
+    const withMatch = [
+      ...filler.slice(0, 99),
+      fakeMessage("m-hit", {
+        author: { id: "bot-1" },
+        components: cardComponents("alice", TOKEN),
+      }),
+    ];
+    const opsHit = createSpotifyCardOps(fakeClient(locateChannel(withMatch)), publicConfig);
+    await expect(opsHit.locateEmbed("user-1", TOKEN, NOT_BEFORE)).resolves.toEqual({
+      kind: "unknown",
+    });
+
+    const opsNone = createSpotifyCardOps(fakeClient(locateChannel(filler)), publicConfig);
+    await expect(opsNone.locateEmbed("user-1", TOKEN, NOT_BEFORE)).resolves.toEqual({
+      kind: "unknown",
     });
   });
 
@@ -522,7 +620,7 @@ describe("spotify unresolved send — fake Discord message set", () => {
   function otherListenerCard(displayName: string, token: string): unknown[] {
     return [
       { type: 10, content: `**${displayName}** は今これを聴いています` },
-      { type: 10, content: `-# ${token}` },
+      { type: 10, content: cardTokenDisplayContent(token) },
       { type: 10, content: "[**Their Song**](https://open.spotify.com/track/y)\nTheir Artist" },
     ];
   }
@@ -670,6 +768,69 @@ describe("spotify unresolved send — fake Discord message set", () => {
         decoySnapshot.find((s) => s.id === decoy.id)?.components,
       );
     }
+  });
+
+  it("token text inside other messages is never adopted — only the dedicated component matches", async () => {
+    const discord = createFakeDiscord();
+    const { handler, store } = wireHandler(discord);
+
+    // Our send creates a real orphan but the response is lost.
+    discord.channel.send.mockImplementationOnce(async (payload) => {
+      discord.addMessage(payload);
+      throw new Error("response lost");
+    });
+    await handler.onPresenceUpdate(spotifyPresence());
+    const orphan = [...discord.messages.values()][0] as FakeDiscordMessage;
+    // Recover the raw token our card carries (dedicated slot content).
+    const tokenLine = (orphan.components[1] as { content: string }).content;
+    const rawToken = tokenLine.replace(/^-# /, "");
+
+    // Adversarial bot-authored messages that merely CONTAIN the token
+    // string — none may be adopted, edited, or deleted.
+    const decoys = [
+      // Another listener's card whose track title IS our token string.
+      discord.addMessage({
+        components: [
+          { type: 10, content: "**carol** は今これを聴いています" },
+          { type: 10, content: cardTokenDisplayContent("np1-user-7-theirs") },
+          { type: 10, content: `**${rawToken}**\nSome Artist` },
+        ],
+      }),
+      // A non-card bot message (announce-style) quoting the token.
+      discord.addMessage({
+        components: [{ type: 10, content: `定期告知: ${rawToken} をお知らせします` }],
+      }),
+      // Exact dedicated-line content but at the WRONG top-level index.
+      discord.addMessage({
+        components: [
+          { type: 10, content: tokenLine },
+          { type: 10, content: "not a card" },
+        ],
+      }),
+      // Token with surrounding characters in the dedicated slot.
+      discord.addMessage({
+        components: [
+          { type: 10, content: "**dave** は今これを聴いています" },
+          { type: 10, content: `-# prefix-${rawToken}-suffix` },
+          { type: 10, content: "body" },
+        ],
+      }),
+    ];
+    const decoyIds = new Set(decoys.map((m) => m.id));
+
+    // Stop: only the real orphan (dedicated component, exact content,
+    // correct position) may be deleted.
+    await handler.stopFor("user-1", "ended");
+    expect(store.get("user-1")).toBeUndefined();
+    expect(discord.messages.size).toBe(decoys.length);
+    for (const id of decoyIds) {
+      expect(discord.messages.has(id)).toBe(true);
+    }
+    for (const decoy of decoys) {
+      expect(decoy.delete).not.toHaveBeenCalled();
+      expect(decoy.edit).not.toHaveBeenCalled();
+    }
+    expect(discord.messages.has(orphan.id)).toBe(false);
   });
 
   it("rename cannot lose the orphan: reconciliation matches the token, not the display name", async () => {

@@ -6,6 +6,7 @@ import { childFor, getRootLogger } from "../../lib/logger/index.js";
 import type { SpotifyActivityShape } from "./activity.js";
 import { isSpotifyConfigured, type SpotifyConfig } from "./config.js";
 import type { NowPlayingMessagePayload } from "./formatter.js";
+import { CARD_TOKEN_COMPONENT_INDEX, cardTokenDisplayContent } from "./formatter.js";
 import {
   createSpotifyNowPlayingHandler,
   type NowPlayingCardOutcome,
@@ -208,50 +209,36 @@ export function createSpotifyCardOps(client: Client, config: SpotifyConfig): Spo
   };
 
   /**
-   * Collect every TextDisplay string inside a serialized top-level
-   * component tree (containers/sections nest children one level deep in
-   * practice, but the walk is generic).
+   * Serialize one component the way discord.js exposes it: component
+   * instances go through toJSON(), raw API-shaped objects (tests,
+   * cached payloads) pass through.
    */
-  const textDisplays = (component: unknown, out: string[]): void => {
+  const serializeComponent = (component: unknown): { type?: unknown; content?: unknown } | null => {
     if (component === null || typeof component !== "object") {
-      return;
+      return null;
     }
-    const node = component as { type?: unknown; content?: unknown; components?: unknown };
-    if (node.type === ComponentType.TextDisplay && typeof node.content === "string") {
-      out.push(node.content);
+    if ("toJSON" in component && typeof (component as { toJSON?: unknown }).toJSON === "function") {
+      return (component as { toJSON: () => { type?: unknown; content?: unknown } }).toJSON();
     }
-    if (Array.isArray(node.components)) {
-      for (const child of node.components) {
-        textDisplays(child, out);
-      }
-    }
+    return component as { type?: unknown; content?: unknown };
   };
 
   /**
-   * True when the message carries the given card correlation token in
-   * some TextDisplay. The token is minted per send attempt and embedded
-   * by `formatNowPlayingCard`, so a match proves the message is THIS
-   * listener's card from THIS send attempt — display names, track
-   * titles, and the now-playing marker are deliberately NOT consulted:
-   * they cannot distinguish listeners in a shared channel and break on
-   * renames.
+   * True only when the message carries the card correlation token in its
+   * DEDICATED component: a top-level TextDisplay at
+   * `CARD_TOKEN_COMPONENT_INDEX` whose entire content is exactly
+   * `cardTokenDisplayContent(cardToken)`. Substring matches inside
+   * headings, track text, announce bodies, or nested components are
+   * deliberately rejected — arbitrary bot-authored text is not identity
+   * proof. Position AND content must both match exactly.
    */
-  const hasCardToken = (message: { components?: unknown }, cardToken: string): boolean => {
+  const hasDedicatedCardToken = (message: { components?: unknown }, cardToken: string): boolean => {
     const components = Array.isArray(message.components) ? message.components : [];
-    const texts: string[] = [];
-    for (const component of components) {
-      // discord.js component instances serialize through toJSON(); raw
-      // API-shaped objects (tests, cached payloads) pass through.
-      const json =
-        component !== null &&
-        typeof component === "object" &&
-        "toJSON" in component &&
-        typeof (component as { toJSON?: unknown }).toJSON === "function"
-          ? (component as { toJSON: () => unknown }).toJSON()
-          : component;
-      textDisplays(json, texts);
-    }
-    return texts.some((text) => text.includes(cardToken));
+    const tokenComponent = serializeComponent(components[CARD_TOKEN_COMPONENT_INDEX]);
+    return (
+      tokenComponent?.type === ComponentType.TextDisplay &&
+      tokenComponent.content === cardTokenDisplayContent(cardToken)
+    );
   };
 
   /**
@@ -310,10 +297,16 @@ export function createSpotifyCardOps(client: Client, config: SpotifyConfig): Spo
       if (!message || message.author?.id !== botId || typeof message.id !== "string") {
         continue;
       }
-      if (hasCardToken(message, cardToken)) {
+      if (hasDedicatedCardToken(message, cardToken)) {
         matches += 1;
         matchedId = message.id;
       }
+    }
+    if (scanned >= LOCATE_MESSAGE_LIMIT) {
+      // Truncated window: more messages may exist beyond the fetch
+      // limit, so neither uniqueness (a second token match could hide
+      // past the cutoff) nor absence can be proven. Stay unknown.
+      return { kind: "unknown" };
     }
     if (matches > 1) {
       // Ambiguous: more than one message claims this send attempt's
@@ -325,8 +318,8 @@ export function createSpotifyCardOps(client: Client, config: SpotifyConfig): Spo
       return { kind: "found", messageId: matchedId };
     }
     // No match: "absent" is only honest when the window is bounded by the
-    // send-unknown instant AND the fetch was not truncated at the limit.
-    if (after === undefined || scanned >= LOCATE_MESSAGE_LIMIT) {
+    // send-unknown instant AND the scan was not truncated at the limit.
+    if (after === undefined) {
       return { kind: "unknown" };
     }
     return { kind: "absent" };

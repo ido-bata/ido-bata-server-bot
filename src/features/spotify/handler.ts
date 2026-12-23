@@ -94,13 +94,13 @@ type LocateEmbedFn = (
 
 /**
  * Generates the per-send-attempt correlation token embedded in V2 card
- * payloads. Injectable for deterministic tests; the default mixes the
- * listener id with a random UUID so tokens are unique per attempt and
- * still self-describing in logs.
+ * payloads. Injectable for deterministic tests; the default is a random
+ * UUID — it carries no user id or other identifier, so the public card
+ * exposes nothing beyond an opaque correlation string.
  */
-type CardTokenFn = (userId: string) => string;
+type CardTokenFn = () => string;
 
-const defaultCardToken: CardTokenFn = (userId) => `np1-${userId}-${randomUUID()}`;
+const defaultCardToken: CardTokenFn = () => `np1-${randomUUID()}`;
 
 export type NowPlayingHandlerDependencies = {
   store: NowPlayingStore;
@@ -253,7 +253,7 @@ export function createSpotifyNowPlayingHandler(
 
     if (embedMessageId) {
       if (editEmbed) {
-        const editToken = existing?.cardToken ?? newCardToken(input.userId);
+        const editToken = existing?.cardToken ?? newCardToken();
         dispatchedToken = editToken;
         const outcome = await editEmbed(
           input.userId,
@@ -276,7 +276,7 @@ export function createSpotifyNowPlayingHandler(
       }
     }
     if (!embedMessageId && !cardPending && !sendUnknown && sendEmbed) {
-      const sendToken = newCardToken(input.userId);
+      const sendToken = newCardToken();
       dispatchedToken = sendToken;
       const result = await sendEmbed(
         input.userId,
