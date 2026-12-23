@@ -46,6 +46,16 @@ export type StoredNowPlaying = {
    * so a bounded channel scan can prove absence instead of guessing.
    */
   unresolvedSendAt?: number;
+  /**
+   * Correlation token embedded in the card's components, generated per
+   * card SEND attempt and stable across edits of that card. It is the
+   * ONLY identity proof `locateEmbed` accepts: display names, track
+   * titles, and the now-playing marker are all forgeable by other
+   * listeners' cards in a shared channel, while this token is unique to
+   * the send attempt and survives renames. Process-local only — it is
+   * never persisted, matching the non-persistence contract.
+   */
+  cardToken?: string;
   lastUpdatedAt: number;
 };
 

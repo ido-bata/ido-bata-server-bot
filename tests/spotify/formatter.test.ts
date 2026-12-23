@@ -16,9 +16,10 @@ const baseTrack: SpotifyTrack = {
 };
 
 const listener = { userId: "user-1", displayName: "alice" };
+const cardToken = "np1-user-1-test-token";
 
 function cardComponents(track: SpotifyTrack) {
-  const payload = formatNowPlayingCard(track, listener);
+  const payload = formatNowPlayingCard(track, listener, cardToken);
   if (!("components" in payload)) {
     throw new Error("expected a V2 card payload");
   }
@@ -31,7 +32,7 @@ function cardText(track: SpotifyTrack): string {
 
 describe("formatNowPlayingCard", () => {
   it("returns a V2 payload with the listener heading and linked track", () => {
-    const payload = formatNowPlayingCard(baseTrack, listener);
+    const payload = formatNowPlayingCard(baseTrack, listener, cardToken);
     expect(payload).toMatchObject({ flags: 32768, embeds: [] });
     const text = cardText(baseTrack);
     expect(text).toContain("alice");
@@ -66,6 +67,11 @@ describe("formatNowPlayingCard", () => {
       expect(text).not.toContain("open.spotify.com");
       expect(text).toContain("**Never Gonna Give You Up**");
     }
+  });
+
+  it("embeds the card correlation token as a subtext line", () => {
+    const text = cardText(baseTrack);
+    expect(text).toContain(`-# ${cardToken}`);
   });
 
   it("omits the album line when album is null", () => {
