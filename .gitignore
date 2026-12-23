@@ -18,7 +18,7 @@ data/timekeeper-history.json
 data/timekeeper-sessions.json
 data/birthdays.json
 
-# Local runtime config (see data/config.example.json + src/features/config-hot-reload/)
+# Local runtime config (see src/features/config-hot-reload/runtime.example.json)
 data/config.json
 
 # Local persisted state for the scheduled-announcements feature
@@ -64,3 +64,9 @@ migration-merged/
 data-merged/
 backups/
 restore-check/
+
+# Agent Skills — vendored bodies are restored from skills-lock.json
+# via `bunx skills install`; only the lockfile is tracked.
+.agents/
+.claude/skills/
+.mace/

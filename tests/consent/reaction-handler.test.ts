@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createReactionHandler } from "../../src/consent/reaction-handler.js";
-import { createJsonConsentRepository } from "../../src/consent/repository-json.js";
+import { createJsonConsentRepo } from "../../src/consent/repo-json.js";
 import { createConsentService } from "../../src/consent/service.js";
 import type { ConsentEvent } from "../../src/consent/types.js";
 
@@ -33,9 +33,9 @@ describe("consent reaction handler", () => {
   beforeEach(() => {
     const ctx = makeTempDir();
     cleanup = ctx.cleanup;
-    const repository = createJsonConsentRepository({ filePath: ctx.filePath });
+    const repo = createJsonConsentRepo({ filePath: ctx.filePath });
     service = createConsentService({
-      repository,
+      repo,
       policyVersion: "v0.2.0",
       emojiToScope: new Map([["✅", "profile"]]),
     });

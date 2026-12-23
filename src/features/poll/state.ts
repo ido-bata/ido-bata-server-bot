@@ -3,7 +3,7 @@ import { basename, dirname } from "node:path";
 import { z } from "zod";
 
 import { childFor, getRootLogger } from "../../lib/logger/index.js";
-import { createLocalFileStorage } from "../../lib/storage/local.js";
+import { createLocalFileStorage } from "../../lib/storage/drivers/local.js";
 import type { StorageDriver } from "../../lib/storage/types.js";
 
 const logger = childFor(getRootLogger(), "poll");

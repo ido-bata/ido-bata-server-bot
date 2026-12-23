@@ -1,7 +1,7 @@
 import { existsSync, type FSWatcher, watch } from "node:fs";
 import { basename, dirname } from "node:path";
 import { childFor, getRootLogger } from "../../lib/logger/index.js";
-import { createLocalFileStorage } from "../../lib/storage/local.js";
+import { createLocalFileStorage } from "../../lib/storage/drivers/local.js";
 import type { StorageDriver } from "../../lib/storage/types.js";
 import type { HotReloadConfig } from "./schema.js";
 import { safeParseHotReloadConfig } from "./schema.js";

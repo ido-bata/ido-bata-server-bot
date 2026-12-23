@@ -10,7 +10,7 @@ The bot runtime is Node via `tsx`, **not** Bun. This is intentional — Discord 
 
 ```text
 src/index.ts
-├── createDiscordClient(...)            # src/bot/create-discord-client.ts
+├── createDiscordClient(...)            # src/discord-client.ts
 ├── readConfig(process.env)             # src/config.ts
 ├── registerReactionRoleHandlers(...)   # src/features/reaction-roles/handler.ts
 ├── registerTimekeeper(...)             # src/features/timekeeper/service.ts
@@ -21,7 +21,7 @@ src/index.ts
 
 - `src/index.ts` — composition root
 - `src/config.ts` — Zod-validated env → `BotConfig`
-- `src/bot/create-discord-client.ts` — constructs `Client` with intents (`Guilds`, `GuildMessages`, `GuildMessageReactions`, `GuildVoiceStates`; adds `MessageContent` only when enabled; adds `GuildMembers` only when enabled — required for the member-audit feature to receive `GuildMemberAdd` / `GuildMemberRemove`; adds `GuildPresences` only when explicitly enabled via env — required for the spotify and game-activity features to receive `PresenceUpdate`)
+- `src/discord-client.ts` — constructs `Client` with intents (`Guilds`, `GuildMessages`, `GuildMessageReactions`, `GuildVoiceStates`; adds `MessageContent` only when enabled; adds `GuildMembers` only when enabled — required for the member-audit feature to receive `GuildMemberAdd` / `GuildMemberRemove`; adds `GuildPresences` only when explicitly enabled via env — required for the spotify and game-activity features to receive `PresenceUpdate`)
 - `src/features/game-activity/` — Discord Rich Presence → "X 人 playing <game>" summary
   - `config.ts` — whitelist of game names (case-insensitive), target channel id, 5-minute stale window, 60-second refresh cadence
   - `tracker.ts` — `GameActivityTracker` keeps the last observation per user; `evict()` drops anything older than the stale threshold; `snapshot()` returns a deterministic per-game aggregation sorted by player count then name
@@ -41,12 +41,12 @@ src/index.ts
 - `src/features/spotify/` — opt-in Now Playing display. Submodules:
   - `config.ts` — env-driven (`DISCORD_ENABLE_SPOTIFY`, `SPOTIFY_VISIBILITY`, `SPOTIFY_CHANNEL_ID`, `SPOTIFY_STALE_AFTER_MS`); `visibility: "self"` DMs the listener, `"public"` posts into a configured channel
   - `activity.ts` — `parseSpotifyActivity`, `isSpotifyActivity`; identifies the Spotify `Listening` activity regardless of whether Discord labels it by `name` or `applicationId`
-  - `formatter.ts` — `formatNowPlayingEmbed`, `formatStoppedEmbed`; pure functions producing the embed title/description shown in Discord
-  - `state.ts` — `NowPlayingStore` keeps per-listener `{track, embedMessageId, lastUpdatedAt}` and prunes stale entries on demand
-  - `handler.ts` — `createSpotifyNowPlayingHandler(deps)` factory; DI seams (`sendEmbed` / `editEmbed` / `deleteEmbed` / `now`) so the lifecycle is unit-testable without Discord
-  - `service.ts` — `registerSpotifyNowPlaying(client, config)` wires `Events.PresenceUpdate` + a 60 s `setInterval` prune; logs and no-ops if the feature is not configured
-- `src/scripts/stage-audio-smoke.ts` — joins the configured voice channel, plays the first timeline clip, then exits
-- `src/scripts/stage-audio-smoke.ts` — joins the configured voice channel, plays the first timeline clip, then exits
+  - `formatter.ts` — `formatNowPlayingCard`, `formatStoppedEmbed`; pure functions producing the Components V2 card / stopped embed shown in Discord
+  - `state.ts` — `NowPlayingStore` keeps per-listener `{track, embedMessageId, cardPending, stopping?, sendUnknown?, unresolvedSendAt?, cardToken?, lastUpdatedAt}` and prunes stale entries on demand. `cardPending` marks a card whose last write had an unknown outcome (or was never placed): presence updates keep retrying the write instead of taking the same-track fast path, and stop/stale cleanup still targets `embedMessageId` so a surviving old card is never orphaned. `stopping` retains the reference while a card delete outcome is unproven; `sendUnknown` suppresses resend after an untrackable send and SURVIVES stop/stale as a tombstone (`unresolvedSendAt` bounds the reconciliation window) until `locateEmbed` resolves it. `cardToken` is the per-send-attempt correlation token embedded in the card payload — process-local, never persisted
+  - `handler.ts` — `createSpotifyNowPlayingHandler(deps)` factory; DI seams (`sendEmbed` / `editEmbed` / `deleteEmbed` / `locateEmbed` / `cardToken` / `now`) so the lifecycle is unit-testable without Discord. Card ops return tri-state outcomes (`ok | missing | unknown` for edit/delete, `sent | unsent | unknown` for send, `found | absent | unknown` for locate): only confirmed outcomes drop references — `unknown` keeps the old id tracked (`cardPending`/`stopping`/`sendUnknown`) and retries, and never triggers a duplicate post. An unresolved send (`sendUnknown`, no id) is reconciled before any resend: `found` adopts the orphan's id for edit/delete, `absent` (bounded scan proving no orphan) allows a safe resend, `unknown` stays suppressed. Every V2 card payload embeds a per-send-attempt `cardToken` in a DEDICATED top-level TextDisplay at a fixed index (`CARD_TOKEN_COMPONENT_INDEX`, content exactly `cardTokenDisplayContent(token)` — an opaque `np1-<uuid>` carrying no user id); `locateEmbed` accepts ONLY that exact position+content match — display names, track titles, marker text, token strings inside arbitrary text, and nested components are never consulted because they cannot prove identity in a shared channel. Multiple token matches or a truncated scan are ambiguous and stay `unknown`; `absent` additionally requires the bounded, untruncated window. All mutations are serialized per user so concurrent presence updates, stops and prune passes cannot interleave a `get → async op → set` TOCTOU
+  - `service.ts` — `registerSpotifyNowPlaying(client, config)` wires `Events.PresenceUpdate` + a 60 s `setInterval` prune; logs and no-ops if the feature is not configured. `locateEmbed` scans the target channel's recent messages (bounded to `unresolvedSendAt` minus clock skew via snowflake `after`) for a bot-authored V2 card whose dedicated token component exactly matches the entry's `cardToken` — `found` requires a complete (untruncated) scan with exactly one match, `absent` requires the bounded window plus a complete scan, and every other outcome is `unknown`. On startup in `public` mode it runs a bounded sweep (`sweepLegacyNowPlayingCards`) that deletes the bot's own pre-V2 embed cards from the most recent 100 messages of `SPOTIFY_CHANNEL_ID` — the release-cutover migration for cards orphaned by the in-memory state reset. DM (`self`) legacy cards cannot be enumerated and must be removed manually if desired
+- `src/scripts/audio-smoke.ts` — joins the configured voice channel, plays the first timeline clip, then exits
+- `src/scripts/components-smoke.ts` — posts a Components V2 smoke message (`bun run smoke:components`, needs `COMPONENTS_SMOKE_CHANNEL_ID`) and verifies real-API send / in-place edit / Color Picker modal submit / Menu Action Item receipt
 - `tests/` — vitest specs that mirror `src/` layout (`config.test.ts`, `timekeeper-timeline.test.ts`, `timekeeper-engagement.test.ts`, etc.)
 
 ## Persistence layer (`src/lib/storage/`)
@@ -91,7 +91,7 @@ cache, hot-reload configuration.
 
 Key layout is flat and identical in every backend — `data/consent.json`
 locally, `consent.json` in the bucket — so a migration is a straight copy
-(`bun run storage:migrate`, see `docs/operations/altare-migration.md`).
+(`bun run storage:migrate`, see `docs/altare-migration.md`).
 
 ### Instance lease
 
@@ -142,7 +142,7 @@ The CI workflow builds the `runtime` image on every PR that touches `Containerfi
 
 ## Timekeeper timeline model
 
-`buildTimekeeperTimeline()` in `src/features/timekeeper/timeline.ts` constructs exactly 12 events for the default 5-phase config. Each event has a numeric `order` (1–12) that maps to a WAV filename in `tmp-audio/`:
+`buildTimekeeperTimeline()` in `src/features/timekeeper/timeline.ts` constructs exactly 12 events for the default 5-phase config. Each event has a numeric `order` (1–12) that maps to a WAV filename in `timekeeper-audio/`:
 
 - `NNN_<name>.wav` where `NNN` is the zero-padded `order`
 - Files are listed via `readdirSync` and matched by the leading 3-digit prefix
@@ -195,7 +195,7 @@ Read model that backs the TUI dashboard. Frozen snapshot shape: `{ app, discord,
 
 ### `src/tui/` — runtime dashboard
 
-Ink 7 + React 19.2 dashboard with 7 panels (header, discord, features, consent, timekeeper, runtime, events). Render gate (`mountTui`) honors `BOT_TUI=auto|on|off`; `auto` follows TTY detection (`stdout.isTTY && stdin.isTTY && TERM !== "dumb" && !CI`). When TUI is off, the structured logger continues to write JSON Lines via pino — no Ink render is invoked. Ctrl+C is forwarded to `useApp().exit()`; the actual SIGINT/SIGTERM teardown stays in `src/features/shutdown/handler.ts`. No interactive keybinds (monitoring only). `useSyncExternalStore` for store changes; 1 Hz `useReducer` tick for uptime and RSS.
+Ink 7 + React 19.2 dashboard with 7 panels (header, discord, features, consent, timekeeper, runtime, events). Render gate (`mountTui`) honors `BOT_TUI=auto|on|off`; `auto` follows TTY detection (`stdout.isTTY && stdin.isTTY && TERM !== "dumb" && !CI`). When TUI is off, the structured logger continues to write JSON Lines via pino — no Ink render is invoked. Ctrl+C is forwarded to `useApp().exit()`; the actual SIGINT/SIGTERM teardown stays in `src/features/shutdown.ts`. No interactive keybinds (monitoring only). `useSyncExternalStore` for store changes; 1 Hz `useReducer` tick for uptime and RSS.
 
 ### `src/features/privacy/` — privacy surface
 

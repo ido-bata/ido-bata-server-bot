@@ -1,12 +1,25 @@
 import type { Client } from "discord.js";
 import { Events, PermissionsBitField } from "discord.js";
+import type { APIMessageTopLevelComponent } from "discord-api-types/v10";
+import { MessageFlags } from "discord-api-types/v10";
 
+import {
+  type MenuActionItemInteraction,
+  menuActionItemDispatcher,
+} from "../../lib/components/menu-action.js";
+import { getTimekeeperSessionSnapshot } from "../timekeeper/service.js";
+import {
+  hasPanelModeratorAccess,
+  parsePanelMenuCustomId,
+  TIMEKEEPER_PANEL_PREFIX,
+} from "./panel.js";
 import {
   TimekeeperCommandError,
   type TimekeeperCommandsDependencies,
   type TimekeeperSubcommandName,
+  timekeeperNext,
   timekeeperSubcommandHandlers,
-} from "./commands.js";
+} from "./subcommands.js";
 
 /**
  * Structural type covering everything the dispatcher needs from a Discord
@@ -14,6 +27,14 @@ import {
  * without touching the real Client. The real `ChatInputCommandInteraction`
  * from `discord.js` satisfies this shape verbatim.
  */
+type TimekeeperReplyOptions = {
+  content?: string;
+  components?: readonly APIMessageTopLevelComponent[];
+  embeds?: readonly unknown[];
+  flags?: number;
+  ephemeral?: boolean;
+};
+
 type TimekeeperChatInputInteraction = {
   isChatInputCommand: () => boolean;
   isRepliable: () => boolean;
@@ -23,7 +44,7 @@ type TimekeeperChatInputInteraction = {
   };
   memberPermissions: { has: (flag: bigint) => boolean } | null;
   user: { id: string };
-  reply: (options: { content: string; ephemeral?: boolean }) => Promise<unknown>;
+  reply: (options: TimekeeperReplyOptions) => Promise<unknown>;
 };
 
 type TimekeeperHandlerDependencies = {
@@ -116,6 +137,118 @@ function errorToReply(error: unknown): { content: string; ephemeral: true } {
   return { content: "internal error", ephemeral: true };
 }
 
+// ---------------------------------------------------------------------------
+// Session panel overflow menu (component_type: 26 interactions)
+// ---------------------------------------------------------------------------
+
+/**
+ * Dependencies for the panel menu handler. Same injection seams as the
+ * slash subcommands, minus `hasModeratorRole` — the gate is re-evaluated
+ * from the raw interaction member on every click.
+ */
+export type TimekeeperPanelMenuDependencies = Omit<
+  TimekeeperCommandsDependencies,
+  "hasModeratorRole" | "moderatorRoleId"
+> & {
+  moderatorRoleId?: string;
+};
+
+/**
+ * Rapid repeat clicks on 「次のフェーズへ」 must not skip multiple phases:
+ * a second skip for the same session inside this window is ignored. The
+ * window only has to cover Discord's interaction delivery jitter, not a
+ * human double-click interval.
+ */
+const SKIP_DEDUP_WINDOW_MS = 3_000;
+const SEEN_INTERACTION_LIMIT = 512;
+
+export function createTimekeeperPanelMenuHandler(deps: TimekeeperPanelMenuDependencies = {}) {
+  const seenInteractionIds = new Set<string>();
+  const lastSkipAtBySession = new Map<string, number>();
+  const now = deps.now ?? (() => new Date());
+
+  function markSeen(interactionId: string): boolean {
+    if (seenInteractionIds.has(interactionId)) return false;
+    seenInteractionIds.add(interactionId);
+    if (seenInteractionIds.size > SEEN_INTERACTION_LIMIT) {
+      const oldest = seenInteractionIds.values().next().value;
+      if (oldest !== undefined) seenInteractionIds.delete(oldest);
+    }
+    return true;
+  }
+
+  return async function handlePanelMenuInteraction(
+    interaction: MenuActionItemInteraction,
+  ): Promise<void> {
+    const parsed = parsePanelMenuCustomId(interaction.customId);
+    if (!parsed) return;
+    // Discord delivers one interaction id once; a replayed packet must not
+    // run the mutation twice.
+    if (interaction.id && !markSeen(interaction.id)) return;
+
+    const member = interaction.member;
+    const hasModeratorRole = hasPanelModeratorAccess({
+      memberRoles: member?.roles,
+      memberPermissions: member?.permissions,
+      moderatorRoleId: deps.moderatorRoleId,
+    });
+    const ephemeral = (content: string) =>
+      interaction.reply({ content, flags: MessageFlags.Ephemeral });
+
+    if (!hasModeratorRole) {
+      await ephemeral("この操作はモデレーターのみ実行できます。");
+      return;
+    }
+
+    const snapshot = (deps.getSnapshot ?? getTimekeeperSessionSnapshot)();
+    // The custom_id pins the session the panel was rendered for; a stale
+    // panel must never mutate whatever session is running now.
+    if (snapshot.activeSessionId !== parsed.sessionId) {
+      await ephemeral(
+        "このパネルは古いセッションのものです。`/timekeeper next` で最新の状態を確認してください。",
+      );
+      return;
+    }
+
+    if (parsed.action === "skip") {
+      const lastSkipAt = lastSkipAtBySession.get(parsed.sessionId);
+      if (lastSkipAt !== undefined && now().getTime() - lastSkipAt < SKIP_DEDUP_WINDOW_MS) {
+        await ephemeral("skip は直前に受け付け済みです。二重にフェーズを飛ばしません。");
+        return;
+      }
+    }
+
+    const commandDeps: TimekeeperCommandsDependencies = {
+      moderatorRoleId: deps.moderatorRoleId ?? "",
+      hasModeratorRole,
+      getSnapshot: deps.getSnapshot,
+      now: deps.now,
+      computeNextStartAt: deps.computeNextStartAt,
+      timekeeperConfig: deps.timekeeperConfig,
+    };
+
+    try {
+      timekeeperSubcommandHandlers[parsed.action](commandDeps);
+    } catch (error) {
+      await ephemeral(errorToReply(error).content);
+      return;
+    }
+
+    if (parsed.action === "skip") {
+      lastSkipAtBySession.set(parsed.sessionId, now().getTime());
+    }
+
+    // Re-render the panel from a fresh snapshot so the displayed state
+    // (paused flag, current phase, enabled/disabled items) matches reality.
+    const panel = timekeeperNext(commandDeps);
+    if ("components" in panel) {
+      await interaction.update({ components: panel.components });
+      return;
+    }
+    await interaction.update({ content: panel.content });
+  };
+}
+
 export function registerTimekeeperCommandHandlers(client: Client): void {
   const handler = createTimekeeperCommandHandler();
 
@@ -125,6 +258,11 @@ export function registerTimekeeperCommandHandlers(client: Client): void {
     }
     await handler.handleInteraction(interaction);
   });
+
+  menuActionItemDispatcher(client).register(
+    TIMEKEEPER_PANEL_PREFIX,
+    createTimekeeperPanelMenuHandler(),
+  );
 }
 
 export type { TimekeeperChatInputInteraction };

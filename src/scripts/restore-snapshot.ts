@@ -2,7 +2,7 @@ import "dotenv/config";
 
 import { resolve } from "node:path";
 
-import { restoreSnapshot } from "../features/state-snapshot/snapshot.js";
+import { restoreSnapshot } from "../features/state-snapshot/capture.js";
 import { childFor, createRootLogger, getRootLogger } from "../lib/logger/index.js";
 import { getStorageDriver } from "../lib/storage/index.js";
 

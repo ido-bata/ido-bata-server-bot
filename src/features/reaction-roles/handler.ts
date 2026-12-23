@@ -7,7 +7,7 @@ import type {
 } from "discord.js";
 import { Events } from "discord.js";
 import type { GuildListener } from "../multi-guild/listener.js";
-import type { CategoryRule } from "../role-category-menu/index.js";
+import type { CategoryRule } from "./category-menu.js";
 import {
   type EmojiLike,
   findReactionRoleMatch,

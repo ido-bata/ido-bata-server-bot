@@ -18,7 +18,7 @@
 
 import { getStorageDriver } from "../../../lib/storage/index.js";
 import type { StorageDriver } from "../../../lib/storage/types.js";
-import { hasAnonAuditRecords } from "../../anonymous-chat/audit-store.js";
+import { hasAnonAuditRecords } from "../../anonymous-chat/audit/store.js";
 import { resolveAnonAuditDir } from "../../anonymous-chat/config.js";
 import type { DeleteResult } from "../types.js";
 

@@ -4,15 +4,15 @@ import type { ConsentService } from "../../consent/service.js";
 import { childFor, getRootLogger } from "../../lib/logger/index.js";
 import { getStorageDriver } from "../../lib/storage/index.js";
 import type { StorageDriver } from "../../lib/storage/types.js";
-import type { SnapshotConfig } from "./config.js";
-import { applyRetentionPlan, planRetention, type RetentionPolicy } from "./retention.js";
-import { getNextSnapshotStartAt } from "./schedule.js";
 import {
   createSnapshot,
   listSnapshots,
   loadEncryptedSnapshot,
   type SnapshotMetadata,
-} from "./snapshot.js";
+} from "./capture.js";
+import type { SnapshotConfig } from "./config.js";
+import { applyRetentionPlan, planRetention, type RetentionPolicy } from "./retention.js";
+import { getNextSnapshotStartAt } from "./schedule.js";
 import {
   createCompositeUploader,
   createGitHubApiUploader,

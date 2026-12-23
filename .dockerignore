@@ -5,7 +5,7 @@
 #
 # Goal: keep the build context small and free of secrets / source-control
 # metadata. The runtime image only needs `package.json`, `bun.lock`,
-# `tsconfig.json`, `src/`, `tmp-audio/` plus the artifacts produced by the
+# `tsconfig.json`, `src/`, `timekeeper-audio/` plus the artifacts produced by the
 # `deps` and `build` stages.
 
 # Local node_modules — never bake into the image; the `deps` stage rebuilds
@@ -51,7 +51,7 @@ coverage
 README.md
 AGENTS.md
 CLAUDE.md
-CHANGELOG.md
+docs/CHANGELOG.md
 CONTRIBUTING.md
 SECURITY.md
 docs

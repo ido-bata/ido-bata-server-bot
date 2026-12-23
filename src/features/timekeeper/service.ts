@@ -105,6 +105,11 @@ export type TimekeeperSessionSnapshot = {
   activeSessionId: string | null;
   pendingStartAt: Date | null;
   paused: boolean;
+  /**
+   * Label of the timeline event the active session is currently inside
+   * (e.g. the running phase), or `null` when no session is in-flight.
+   */
+  currentPhaseLabel: string | null;
 };
 
 /**
@@ -117,16 +122,17 @@ export function getTimekeeperSessionSnapshot(): TimekeeperSessionSnapshot {
     activeSessionId: activeSession?.id ?? null,
     pendingStartAt: pendingScheduledStartAt,
     paused: activePaused,
+    currentPhaseLabel: currentPhaseLabel(),
   };
 }
 
-/**
- * Whether a session is currently in-flight. Returned as a plain boolean
- * for the slash-command module's DI seam. `false` when only a future session
- * is scheduled but not yet running.
- */
-export function isTimekeeperSessionActive(): boolean {
-  return activeSession !== null;
+function currentPhaseLabel(): string | null {
+  if (!activeSession || !activeClock || activeTimeline.length === 0) {
+    return null;
+  }
+  const timelineNow = getTimelineNow(activeClock, Date.now());
+  const index = findTimelineStartIndex(activeTimeline, timelineNow);
+  return index >= 0 ? (activeTimeline[index]?.label ?? null) : null;
 }
 
 /**
@@ -218,7 +224,7 @@ function awaitInterruptibleDelay(ms: number): Promise<void> {
 }
 
 /** Test-only: reset all module-level state. Not exported from index.ts. */
-export function __resetTimekeeperRuntimeState(): void {
+export function resetTimekeeperRuntimeState(): void {
   activeSession = null;
   activeTimeline = [];
   activeClock = null;

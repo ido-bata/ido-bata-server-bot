@@ -253,7 +253,7 @@ offline custodian script (see §5); the bot-side `/privacy delete`
 consumer reports an honest failure rather than claiming success.
 Threat-model limits — including why host-admin anonymity is not
 guaranteed — are documented in
-[`docs/adr/0003-anonymous-chat.md`](adr/0003-anonymous-chat.md).
+[`docs/adr/ADR-0003-anonymous-chat.md`](adr/ADR-0003-anonymous-chat.md).
 
 ### 8.2 `/anon` audit operations (ADR-0003 §3)
 

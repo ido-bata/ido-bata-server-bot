@@ -60,7 +60,8 @@ export function readSnapshotConfig(options: SnapshotRuntimeOptions = {}): Snapsh
     uploadRepo:
       options.uploadRepo ??
       process.env.STATE_SNAPSHOT_UPLOAD_REPO ??
-      process.env.GITHUB_REPOSITORY ??
+      // biome-ignore lint/complexity/useLiteralKeys: GITHUB_REPOSITORY is a GitHub Actions-provided env var name
+      process.env["GITHUB_REPOSITORY"] ??
       undefined,
     uploadBranch:
       options.uploadBranch ?? process.env.STATE_SNAPSHOT_UPLOAD_BRANCH ?? "state-snapshots",

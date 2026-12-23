@@ -1,5 +1,5 @@
-import type { CategoryRule } from "../role-category-menu/index.js";
-import { findCategoryRoleId, validateCategoryRule } from "../role-category-menu/index.js";
+import type { CategoryRule } from "./category-menu.js";
+import { findCategoryRoleId, validateCategoryRule } from "./category-menu.js";
 
 export type EmojiLike = {
   id: string | null;

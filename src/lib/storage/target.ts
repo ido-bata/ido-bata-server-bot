@@ -11,8 +11,8 @@
  */
 
 import { basename, dirname } from "node:path";
+import { createLocalFileStorage } from "./drivers/local.js";
 import { getStorageDriver } from "./index.js";
-import { createLocalFileStorage } from "./local.js";
 import type { StorageDriver } from "./types.js";
 
 export type StorageTargetOptions = {

@@ -3,19 +3,20 @@ import "dotenv/config";
 import { join } from "node:path";
 import type { Client, TextChannel } from "discord.js";
 import { ChannelType, Events } from "discord.js";
-
-import { createDiscordClient } from "./bot/create-discord-client.js";
 import { readConfig } from "./config.js";
 import type { ConsentConfig } from "./consent/config.js";
 import { createConsentLogger } from "./consent/logger.js";
 import { createDiscordReactionFetcher, ensureConsentMessage } from "./consent/message-bootstrap.js";
 import { createReactionHandler } from "./consent/reaction-handler.js";
 import { reconcileConsentsOnReady } from "./consent/reconciliation.js";
-import { createJsonConsentRepository } from "./consent/repository-json.js";
+import { createJsonConsentRepo } from "./consent/repo-json.js";
 import type { ConsentScope } from "./consent/scopes.js";
 import type { ConsentService } from "./consent/service.js";
 import { createConsentService } from "./consent/service.js";
 import type { ReactionTarget } from "./consent/types.js";
+import { createDiscordClient } from "./discord-client.js";
+import { registerAnnounceHandlers } from "./features/announce/handler.js";
+import { createAnnounceAccessChecker } from "./features/announce/permissions.js";
 import { readAnonymousChatConfig } from "./features/anonymous-chat/config.js";
 import { createDiscordAnonAdapters } from "./features/anonymous-chat/discord.js";
 import { createAnonymousChatService } from "./features/anonymous-chat/service.js";
@@ -49,7 +50,7 @@ import { buildRoleSlashPayloads } from "./features/role-slash/deploy.js";
 import { registerRoleSlashHandlers } from "./features/role-slash/handler.js";
 import { createRoleSlashCommandRegistry } from "./features/role-slash/registry.js";
 import { registerScheduledAnnouncements } from "./features/scheduled-announcements/service.js";
-import { registerShutdownHandler } from "./features/shutdown/handler.js";
+import { registerShutdownHandler } from "./features/shutdown.js";
 import { buildSlashCommandPayloads } from "./features/slash-commands/deploy.js";
 import { registerSlashCommandHandlers } from "./features/slash-commands/handler.js";
 import { createSlashCommandRegistry } from "./features/slash-commands/registry.js";
@@ -70,6 +71,7 @@ import {
 } from "./features/timekeeper-commands/deploy.js";
 import { registerTimekeeperCommandHandlers } from "./features/timekeeper-commands/handler.js";
 import { registerWelcomeHandlers } from "./features/welcome/handler.js";
+import { menuActionItemDispatcher } from "./lib/components/menu-action.js";
 import {
   childFor,
   createRootLogger,
@@ -429,6 +431,17 @@ async function main(): Promise<void> {
     },
   });
   publishAnonAuditState(anonService.auditState);
+  // Components V2 Menu Action Item (component_type 26) interactions are
+  // dropped by discord.js before `interactionCreate` fires; this wires the
+  // typed boundary that routes them to feature-owned `custom_id` prefixes.
+  menuActionItemDispatcher(client, {
+    onError: (error, interaction) =>
+      rootLogger.error(
+        { component: "components-v2", customId: interaction.customId, err: error },
+        "menu action item handler failed",
+      ),
+  });
+  const announceAccessCheck = createAnnounceAccessChecker(client);
   registerSlashCommandHandlers(client, {
     commandDeps: {
       privacy:
@@ -444,6 +457,7 @@ async function main(): Promise<void> {
             }
           : undefined,
       anon: { service: anonService },
+      announce: { checkAccess: announceAccessCheck },
     },
   });
   statusStore.set({
@@ -452,6 +466,7 @@ async function main(): Promise<void> {
       "slash-commands": { state: "enabled" },
     },
   });
+  registerAnnounceHandlers(client, { checkAccess: announceAccessCheck });
   registerScheduledAnnouncements(client);
   registerMessageAuditHandlers(client, {
     config: messageAuditConfig,
@@ -754,7 +769,7 @@ function buildConsentService(options: { config: ConsentConfig; client: Client })
     // `data/consent.json` path: on Altare the app disk is a cache that a
     // redeploy wipes, so the registry must live in the configured backend
     // (`STORAGE_BACKEND=u3`) exactly like the runbook and ADR-0004 state.
-    repository: createJsonConsentRepository(),
+    repo: createJsonConsentRepo(),
     fetcher: createDiscordReactionFetcher(options.client),
     logger: createConsentLogger(),
     policyVersion: options.config.policyVersion,

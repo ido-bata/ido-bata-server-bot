@@ -1,6 +1,6 @@
 {
   "name": "ido-bata-server-bot",
-  "version": "0.3.5",
+  "version": "0.4.0",
   "description": "Discord server bot for ido-bata operations",
   "main": "dist/index.js",
   "packageManager": "bun@1.3.10",
@@ -13,15 +13,16 @@
     "knip": "knip",
     "lint": "eslint .",
     "prebuild": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
-    "smoke:stage": "tsx src/scripts/stage-audio-smoke.ts",
+    "smoke:stage": "tsx src/scripts/audio-smoke.ts",
+    "smoke:components": "tsx src/scripts/components-smoke.ts",
     "deploy:commands": "tsx src/scripts/deploy-commands.ts",
     "restore:state": "tsx src/scripts/restore-snapshot.ts",
     "storage:migrate": "tsx src/scripts/storage-migrate.ts",
-    "anon:audit:delete": "tsx src/scripts/anon-audit-delete.ts",
+    "anon:audit:delete": "tsx src/scripts/anon-audit/delete.ts",
     "start": "tsx src/index.ts",
     "test": "vitest run",
     "type-check": "tsc --project tsconfig.json --noEmit",
-    "anon:audit:lookup": "tsx src/scripts/anon-audit-lookup.ts"
+    "anon:audit:lookup": "tsx src/scripts/anon-audit/lookup.ts"
   },
   "keywords": [],
   "author": "",
@@ -46,7 +47,8 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1168.0",
     "@discordjs/voice": "^0.19.2",
-    "discord.js": "^14.27.0",
+    "discord-api-types": "^0.38.63",
+    "discord.js": "^14.28.1",
     "dotenv": "^17.4.2",
     "ffmpeg-static": "^5.3.0",
     "ink": "^7.1.1",
@@ -59,6 +61,8 @@
     "zod": "^4.6.7"
   },
   "overrides": {
-    "undici": "^6.29.1"
+    "undici": "^6.29.1",
+    "ws": "^8.23.4",
+    "es-toolkit": "^1.54.0"
   }
 }

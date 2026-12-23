@@ -120,7 +120,7 @@ ENV NODE_ENV=production \
 COPY package.json ./
 COPY --from=build /app/dist ./dist
 COPY --from=prod-deps /app/node_modules ./node_modules
-COPY tmp-audio ./tmp-audio
+COPY timekeeper-audio ./timekeeper-audio
 
 # Healthcheck hits the `/health` endpoint introduced by issue #26. The probe
 # is intentionally tolerant of a not-yet-implemented endpoint: the curl call

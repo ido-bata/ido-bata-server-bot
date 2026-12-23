@@ -1,24 +1,57 @@
-import type { Channel, Client, TextBasedChannel } from "discord.js";
-import { ChannelType, Events } from "discord.js";
+import type { Channel, Client, Message, TextBasedChannel } from "discord.js";
+import { ChannelType, DiscordAPIError, Events, SnowflakeUtil } from "discord.js";
+import { ComponentType } from "discord-api-types/v10";
 
 import { childFor, getRootLogger } from "../../lib/logger/index.js";
 import type { SpotifyActivityShape } from "./activity.js";
 import { isSpotifyConfigured, type SpotifyConfig } from "./config.js";
-import type { NowPlayingEmbedContent } from "./formatter.js";
-import { createSpotifyNowPlayingHandler, type NowPlayingHandlerResult } from "./handler.js";
+import type { NowPlayingMessagePayload } from "./formatter.js";
+import { CARD_TOKEN_COMPONENT_INDEX, cardTokenDisplayContent } from "./formatter.js";
+import {
+  createSpotifyNowPlayingHandler,
+  type NowPlayingCardOutcome,
+  type NowPlayingHandlerResult,
+  type NowPlayingLocateResult,
+  type NowPlayingSendResult,
+} from "./handler.js";
 import { NowPlayingStore } from "./state.js";
 
 const logger = childFor(getRootLogger(), "spotify");
 
 const PRUNE_INTERVAL_MS = 60_000;
 
+/**
+ * Startup sweep bounds for the v0.3→v0.4 legacy-card migration. Only the
+ * most recent page of channel history is scanned, and only messages the
+ * bot itself authored are candidates, so the sweep can never touch user
+ * content or cards outside the visible recent window.
+ */
+const LEGACY_SWEEP_MESSAGE_LIMIT = 100;
+
+/**
+ * Pre-V2 now-playing cards were plain messages carrying a single embed
+ * titled "<name> は今これを聴いています" or "<name> は再生を停止しました".
+ * V2 cards carry no embeds at all, so an embed with either title suffix
+ * unambiguously identifies a legacy card.
+ */
+const LEGACY_CARD_TITLE = /は今これを聴いています$|は再生を停止しました$/;
+
+/**
+ * Reconciliation scan bounds for unknown-outcome sends. The scan is
+ * restricted to messages NEWER than `unresolvedSendAt` minus a clock
+ * skew allowance — the orphan cannot be older than its own creation —
+ * and only a fully-covered, untruncated window may report `"absent"`.
+ */
+const LOCATE_MESSAGE_LIMIT = 100;
+const LOCATE_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
 type EditableMessage = {
-  edit: (content: { embeds: NowPlayingEmbedContent[] }) => Promise<unknown>;
+  edit: (content: NowPlayingMessagePayload) => Promise<unknown>;
   delete: () => Promise<unknown>;
 };
 
 type SendableChannel = {
-  send: (content: { embeds: NowPlayingEmbedContent[] }) => Promise<EditableMessage>;
+  send: (content: NowPlayingMessagePayload) => Promise<EditableMessage>;
 };
 
 function isSendableChannel(channel: Channel | null): channel is TextBasedChannel & SendableChannel {
@@ -60,12 +93,301 @@ async function resolveDmChannel(
   return dm;
 }
 
-function toEmbedContent(content: NowPlayingEmbedContent): NowPlayingEmbedContent {
-  return content;
+export type SpotifyCardOps = {
+  sendEmbed: (userId: string, payload: NowPlayingMessagePayload) => Promise<NowPlayingSendResult>;
+  editEmbed: (
+    userId: string,
+    messageId: string,
+    payload: NowPlayingMessagePayload,
+  ) => Promise<NowPlayingCardOutcome>;
+  deleteEmbed: (userId: string, messageId: string) => Promise<NowPlayingCardOutcome>;
+  locateEmbed: (
+    userId: string,
+    cardToken: string,
+    notBeforeMs: number | undefined,
+  ) => Promise<NowPlayingLocateResult>;
+};
+
+/**
+ * Discord answers "unknown message" (10008) both when fetching and when
+ * editing a deleted card. That is the ONLY outcome that proves the old
+ * card is gone; every other failure stays `"unknown"` so the handler
+ * keeps tracking the possibly-surviving message instead of duplicating it.
+ */
+function isMissingMessageError(error: unknown): boolean {
+  if (error instanceof DiscordAPIError) {
+    return error.code === 10008;
+  }
+  // Structural fallback: Discord's REST layer always reports unknown
+  // messages with code 10008, whether or not the error kept its class.
+  return (error as { code?: unknown } | null)?.code === 10008;
 }
 
-function toEmbedPayload(content: NowPlayingEmbedContent): { embeds: NowPlayingEmbedContent[] } {
-  return { embeds: [toEmbedContent(content)] };
+/**
+ * Channel-level card operations for the now-playing lifecycle. Exported
+ * separately from the service wiring so the missing/unknown classification
+ * and the legacy sweep are directly testable against fake Discord objects.
+ */
+export function createSpotifyCardOps(client: Client, config: SpotifyConfig): SpotifyCardOps {
+  /**
+   * Place a new card and classify the outcome. `"unsent"` is returned
+   * only when no send was ever attempted (target unresolvable) — the
+   * handler may safely retry. A thrown send or an id-less response is
+   * `"unknown"`: Discord may hold a card the bot cannot track.
+   */
+  const sendEmbed = async (
+    userId: string,
+    payload: NowPlayingMessagePayload,
+  ): Promise<NowPlayingSendResult> => {
+    const target = await resolveEmbedTarget(client, config, userId).catch(() => null);
+    if (!target) {
+      return { kind: "unsent" };
+    }
+    try {
+      const message = await target.send(payload);
+      const messageId = message ? extractMessageId(message) : null;
+      return messageId ? { kind: "sent", messageId } : { kind: "unknown" };
+    } catch {
+      return { kind: "unknown" };
+    }
+  };
+
+  const editEmbed = async (
+    userId: string,
+    messageId: string,
+    payload: NowPlayingMessagePayload,
+  ): Promise<NowPlayingCardOutcome> => {
+    const target = await resolveEmbedTarget(client, config, userId);
+    if (!target) {
+      return "unknown";
+    }
+    let fetched: EditableMessage | null;
+    try {
+      fetched = await fetchMessage(target, messageId);
+    } catch (error) {
+      return isMissingMessageError(error) ? "missing" : "unknown";
+    }
+    if (!fetched) {
+      return "missing";
+    }
+    try {
+      await fetched.edit(payload);
+      return "ok";
+    } catch (error) {
+      return isMissingMessageError(error) ? "missing" : "unknown";
+    }
+  };
+
+  /**
+   * Delete the tracked card, classifying the outcome so the handler can
+   * retain the reference until the delete is confirmed or the message is
+   * proven missing. An unresolvable target, a failed fetch, or a failed
+   * delete are all `"unknown"` — the card may still exist, so the caller
+   * must keep `embedMessageId` and retry rather than treat the message
+   * as gone.
+   */
+  const deleteEmbed = async (userId: string, messageId: string): Promise<NowPlayingCardOutcome> => {
+    const target = await resolveEmbedTarget(client, config, userId);
+    if (!target) {
+      return "unknown";
+    }
+    let fetched: EditableMessage | null;
+    try {
+      fetched = await fetchMessage(target, messageId);
+    } catch (error) {
+      return isMissingMessageError(error) ? "missing" : "unknown";
+    }
+    if (!fetched) {
+      return "unknown";
+    }
+    try {
+      await fetched.delete();
+      return "ok";
+    } catch (error) {
+      return isMissingMessageError(error) ? "missing" : "unknown";
+    }
+  };
+
+  /**
+   * Serialize one component the way discord.js exposes it: component
+   * instances go through toJSON(), raw API-shaped objects (tests,
+   * cached payloads) pass through.
+   */
+  const serializeComponent = (component: unknown): { type?: unknown; content?: unknown } | null => {
+    if (component === null || typeof component !== "object") {
+      return null;
+    }
+    if ("toJSON" in component && typeof (component as { toJSON?: unknown }).toJSON === "function") {
+      return (component as { toJSON: () => { type?: unknown; content?: unknown } }).toJSON();
+    }
+    return component as { type?: unknown; content?: unknown };
+  };
+
+  /**
+   * True only when the message carries the card correlation token in its
+   * DEDICATED component: a top-level TextDisplay at
+   * `CARD_TOKEN_COMPONENT_INDEX` whose entire content is exactly
+   * `cardTokenDisplayContent(cardToken)`. Substring matches inside
+   * headings, track text, announce bodies, or nested components are
+   * deliberately rejected — arbitrary bot-authored text is not identity
+   * proof. Position AND content must both match exactly.
+   */
+  const hasDedicatedCardToken = (message: { components?: unknown }, cardToken: string): boolean => {
+    const components = Array.isArray(message.components) ? message.components : [];
+    const tokenComponent = serializeComponent(components[CARD_TOKEN_COMPONENT_INDEX]);
+    return (
+      tokenComponent?.type === ComponentType.TextDisplay &&
+      tokenComponent.content === cardTokenDisplayContent(cardToken)
+    );
+  };
+
+  /**
+   * Reconcile an unknown-outcome send by scanning the target channel for
+   * the possibly-untracked card. `"absent"` is returned ONLY when the
+   * scan provably covered the whole period since `notBeforeMs` (bounded
+   * by the send-unknown timestamp minus clock skew) and was not
+   * truncated — every other inconclusive outcome is `"unknown"` so the
+   * caller stays suppressed instead of risking a duplicate card.
+   */
+  const locateEmbed = async (
+    userId: string,
+    cardToken: string,
+    notBeforeMs: number | undefined,
+  ): Promise<NowPlayingLocateResult> => {
+    const target = await resolveEmbedTarget(client, config, userId).catch(() => null);
+    const botId = client.user?.id;
+    if (!target || !botId || cardToken.length === 0) {
+      return { kind: "unknown" };
+    }
+    const messagesApi = (
+      target as unknown as {
+        messages?: { fetch: (options: Record<string, unknown>) => Promise<unknown> };
+      }
+    ).messages;
+    if (!messagesApi) {
+      return { kind: "unknown" };
+    }
+    let after: string | undefined;
+    if (notBeforeMs !== undefined && Number.isFinite(notBeforeMs)) {
+      const bound = Math.max(0, notBeforeMs - LOCATE_CLOCK_SKEW_MS);
+      after = SnowflakeUtil.generate({ timestamp: bound, increment: 0n }).toString();
+    }
+    let fetched: { values?: () => Iterable<unknown> } | null;
+    try {
+      fetched = (await messagesApi.fetch({
+        limit: LOCATE_MESSAGE_LIMIT,
+        ...(after ? { after } : {}),
+      })) as { values?: () => Iterable<unknown> } | null;
+    } catch {
+      return { kind: "unknown" };
+    }
+    if (!fetched?.values) {
+      return { kind: "unknown" };
+    }
+    let scanned = 0;
+    let matches = 0;
+    let matchedId: string | null = null;
+    for (const raw of fetched.values()) {
+      scanned += 1;
+      const message = raw as {
+        id?: unknown;
+        author?: { id?: unknown } | null;
+        components?: unknown;
+      } | null;
+      if (!message || message.author?.id !== botId || typeof message.id !== "string") {
+        continue;
+      }
+      if (hasDedicatedCardToken(message, cardToken)) {
+        matches += 1;
+        matchedId = message.id;
+      }
+    }
+    if (scanned >= LOCATE_MESSAGE_LIMIT) {
+      // Truncated window: more messages may exist beyond the fetch
+      // limit, so neither uniqueness (a second token match could hide
+      // past the cutoff) nor absence can be proven. Stay unknown.
+      return { kind: "unknown" };
+    }
+    if (matches > 1) {
+      // Ambiguous: more than one message claims this send attempt's
+      // token. Adopting either could touch the wrong card, so stay
+      // suppressed — the safe side.
+      return { kind: "unknown" };
+    }
+    if (matches === 1 && matchedId !== null) {
+      return { kind: "found", messageId: matchedId };
+    }
+    // No match: "absent" is only honest when the window is bounded by the
+    // send-unknown instant AND the scan was not truncated at the limit.
+    if (after === undefined) {
+      return { kind: "unknown" };
+    }
+    return { kind: "absent" };
+  };
+
+  return { sendEmbed, editEmbed, deleteEmbed, locateEmbed };
+}
+
+/**
+ * One-shot migration sweep for the v0.4.0 release cutover: state is
+ * process-local, so after a restart the bot no longer tracks pre-V2
+ * embed cards and they would stay in the channel forever. In public mode
+ * we delete the bot's own legacy now-playing messages found in the most
+ * recent `LEGACY_SWEEP_MESSAGE_LIMIT` messages of the configured channel.
+ *
+ * Contract and limits:
+ * - public visibility only; DM (`self`) legacy cards cannot be enumerated
+ *   safely and must be removed manually if desired;
+ * - only messages authored by this bot user are candidates;
+ * - only embed messages whose title matches the legacy now-playing
+ *   pattern are removed — V2 cards and unrelated bot messages survive;
+ * - messages older than the scanned window are left untouched.
+ *
+ * Returns the number of deleted messages.
+ */
+export async function sweepLegacyNowPlayingCards(
+  client: Client,
+  channelId: string,
+): Promise<number> {
+  const channel = await resolvePublicChannel(client, channelId);
+  const botId = client.user?.id;
+  if (!channel || !botId) {
+    return 0;
+  }
+  const messagesApi = (
+    channel as unknown as {
+      messages?: { fetch: (options: { limit: number }) => Promise<unknown> };
+    }
+  ).messages;
+  if (!messagesApi) {
+    return 0;
+  }
+  const fetched = (await messagesApi.fetch({
+    limit: LEGACY_SWEEP_MESSAGE_LIMIT,
+  })) as { values?: () => Iterable<Message> } | null;
+  if (!fetched?.values) {
+    return 0;
+  }
+  let removed = 0;
+  for (const message of fetched.values()) {
+    if (message.author.id !== botId) {
+      continue;
+    }
+    const isLegacy = message.embeds.some(
+      (embed) => typeof embed.title === "string" && LEGACY_CARD_TITLE.test(embed.title),
+    );
+    if (!isLegacy) {
+      continue;
+    }
+    const didDelete = await message
+      .delete()
+      .then(() => true)
+      .catch(() => false);
+    if (didDelete) {
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 function createSpotifyService(client: Client, config: SpotifyConfig): { stop: () => void } {
@@ -77,53 +399,27 @@ function createSpotifyService(client: Client, config: SpotifyConfig): { stop: ()
   }
 
   const store = new NowPlayingStore(config.staleAfterMs);
-
-  const sendEmbed = async (
-    userId: string,
-    embed: NowPlayingEmbedContent,
-  ): Promise<string | null> => {
-    const target = await resolveEmbedTarget(client, config, userId);
-    if (!target) {
-      return null;
-    }
-    const message = await target.send(toEmbedPayload(embed));
-    return message ? (extractMessageId(message) ?? null) : null;
-  };
-
-  const editEmbed = async (
-    userId: string,
-    messageId: string,
-    embed: NowPlayingEmbedContent,
-  ): Promise<void> => {
-    const target = await resolveEmbedTarget(client, config, userId);
-    if (!target) {
-      throw new Error(`No channel to edit Spotify embed for ${userId}`);
-    }
-    const fetched = await fetchMessage(target, messageId);
-    if (!fetched) {
-      throw new Error(`Spotify embed message ${messageId} not found for ${userId}`);
-    }
-    await fetched.edit(toEmbedPayload(embed));
-  };
-
-  const deleteEmbed = async (userId: string, messageId: string): Promise<void> => {
-    const target = await resolveEmbedTarget(client, config, userId);
-    if (!target) {
-      return;
-    }
-    const fetched = await fetchMessage(target, messageId);
-    if (!fetched) {
-      return;
-    }
-    await fetched.delete().catch(() => undefined);
-  };
+  const ops = createSpotifyCardOps(client, config);
 
   const handler = createSpotifyNowPlayingHandler({
     store,
-    sendEmbed: (userId, embed) => sendEmbed(userId, embed),
-    editEmbed,
-    deleteEmbed,
+    sendEmbed: (userId, payload) => ops.sendEmbed(userId, payload),
+    editEmbed: ops.editEmbed,
+    deleteEmbed: ops.deleteEmbed,
+    locateEmbed: ops.locateEmbed,
   });
+
+  if (config.visibility === "public" && config.embedChannelId) {
+    void sweepLegacyNowPlayingCards(client, config.embedChannelId)
+      .then((removed) => {
+        if (removed > 0) {
+          logger.info({ removed }, "removed legacy Spotify now-playing cards");
+        }
+      })
+      .catch((error: unknown) => {
+        logger.warn({ err: error }, "legacy Spotify card sweep failed");
+      });
+  }
 
   const onPresenceUpdate = (_oldPresence: unknown, newPresence: unknown): void => {
     void handler.onPresenceUpdate(mapPresenceUpdate(newPresence)).catch((error: unknown) => {
