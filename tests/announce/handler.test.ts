@@ -1,5 +1,5 @@
 import { ComponentType, PermissionFlagsBits } from "discord-api-types/v10";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAnnounceCard } from "../../src/features/announce/card.js";
 import { announceCommand } from "../../src/features/announce/command.js";
 import { createAnnounceDraftStore } from "../../src/features/announce/drafts.js";
@@ -340,6 +340,113 @@ describe("announce draft store", () => {
     expect(store.get(draft.id)?.state).toBe("posted");
     store.sweep();
     expect(store.get(draft.id)).toBeUndefined();
+  });
+});
+
+describe("announce draft TTL deadline", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("releases preview content at the deadline via the event-loop timer, without a manual sweep", async () => {
+    let now = 0;
+    let counter = 0;
+    const store = createAnnounceDraftStore({
+      ttlMs: 1000,
+      now: () => now,
+      generateId: () => `d${++counter}`,
+    });
+    const draft = store.create({
+      userId: "u",
+      guildId: "g",
+      channelId: "c",
+      title: "secret-title",
+      body: "secret-body",
+      color: 0x112233,
+    });
+
+    // One millisecond before the deadline the content is still retained.
+    now = 999;
+    await vi.advanceTimersByTimeAsync(999);
+    expect(draft.state).toBe("preview");
+    expect(draft.title).toBe("secret-title");
+
+    // At the deadline the per-draft timer terminates the preview and
+    // redacts content — no store.sweep() call is involved.
+    now = 1000;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(draft.state).toBe("superseded");
+    expect(draft.title).toBe("");
+    expect(draft.body).toBe("");
+    expect(draft.color).toBeNull();
+    expect(store.get(draft.id)).toBeUndefined();
+  });
+
+  it("releases posting content at the deadline while keeping the skeleton for the send outcome", async () => {
+    let now = 0;
+    let counter = 0;
+    const store = createAnnounceDraftStore({
+      ttlMs: 1000,
+      now: () => now,
+      generateId: () => `d${++counter}`,
+    });
+    const draft = store.create({
+      userId: "u",
+      guildId: "g",
+      channelId: "c",
+      title: "secret-title",
+      body: "secret-body",
+      color: 0x112233,
+    });
+    const claimed = store.claim(draft.id);
+    expect(claimed?.state).toBe("posting");
+
+    now = 999;
+    await vi.advanceTimersByTimeAsync(999);
+    expect(draft.title).toBe("secret-title");
+
+    // Deadline reached mid-send: content is released by the timer, but
+    // the posting skeleton survives so the outcome can still land.
+    now = 1000;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(draft.state).toBe("posting");
+    expect(draft.title).toBe("");
+    expect(draft.body).toBe("");
+    expect(draft.color).toBeNull();
+
+    // An in-flight send resolving after the deadline still records its
+    // terminal state — unknown stays terminal and never repostable.
+    store.mark(draft.id, "unknown");
+    const terminal = store.get(draft.id);
+    expect(terminal?.state).toBe("unknown");
+    expect(terminal?.title).toBe("");
+    expect(store.claim(draft.id)).toBeUndefined();
+  });
+
+  it("never returns posting content past the deadline via get, even before the timer fires", () => {
+    let now = 0;
+    const store = createAnnounceDraftStore({ ttlMs: 1000, now: () => now });
+    const draft = store.create({
+      userId: "u",
+      guildId: "g",
+      channelId: "c",
+      title: "secret-title",
+      body: "secret-body",
+      color: 0x112233,
+    });
+    store.claim(draft.id);
+
+    // The injected clock passes the deadline while the real timer is
+    // still pending: the lazy read path must redact, not return content.
+    now = 1500;
+    const read = store.get(draft.id);
+    expect(read?.state).toBe("posting");
+    expect(read?.title).toBe("");
+    expect(read?.body).toBe("");
+    expect(read?.color).toBeNull();
   });
 });
 

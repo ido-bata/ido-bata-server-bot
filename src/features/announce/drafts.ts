@@ -25,9 +25,12 @@ export const ANNOUNCE_DRAFT_TTL_MS = 15 * 60 * 1000;
  * Terminal states (`posted` / `cancelled` / `superseded` / `unknown`)
  * redact the draft content immediately; skeletons are fully removed by
  * the TTL sweep. The 15-minute content-retention bound also applies to
- * in-flight sends: once a `posting` draft passes `expiresAt`, sweep
- * releases its title/body/color while keeping the skeleton so the send
- * outcome can still be recorded.
+ * in-flight sends: each draft carries a deadline timer that fires at
+ * `expiresAt` and releases title/body/color — a `preview` terminates as
+ * `superseded`, a `posting` keeps only its skeleton so the send outcome
+ * can still be recorded. `get` applies the same release lazily so a
+ * read can never observe content past the deadline even if the timer
+ * has not fired yet.
  */
 export type AnnounceDraftState =
   | "preview"
@@ -96,6 +99,7 @@ export function createAnnounceDraftStore(
   const now = options.now ?? (() => Date.now());
   const generateId = options.generateId ?? (() => randomUUID());
   const drafts = new Map<string, AnnounceDraft>();
+  const expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   function redact(draft: AnnounceDraft): void {
     draft.title = "";
@@ -103,13 +107,55 @@ export function createAnnounceDraftStore(
     draft.color = null;
   }
 
+  function clearExpiry(id: string): void {
+    const timer = expiryTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      expiryTimers.delete(id);
+    }
+  }
+
   function terminate(draft: AnnounceDraft, state: AnnounceDraftState): void {
     draft.state = state;
     redact(draft);
+    clearExpiry(draft.id);
   }
 
   function isExpiredPreview(draft: AnnounceDraft): boolean {
     return draft.state === "preview" && now() >= draft.expiresAt;
+  }
+
+  function scheduleExpiry(draft: AnnounceDraft): void {
+    clearExpiry(draft.id);
+    const timer = setTimeout(
+      () => {
+        expiryTimers.delete(draft.id);
+        expireDraft(draft);
+      },
+      Math.max(0, draft.expiresAt - now()),
+    );
+    if (typeof timer.unref === "function") {
+      timer.unref();
+    }
+    expiryTimers.set(draft.id, timer);
+  }
+
+  function expireDraft(draft: AnnounceDraft): void {
+    if (isTerminalDraftState(draft.state)) return;
+    // The timer may fire before the injected clock reaches the deadline;
+    // re-arm for the remaining time instead of releasing early.
+    if (now() < draft.expiresAt) {
+      scheduleExpiry(draft);
+      return;
+    }
+    if (draft.state === "posting") {
+      // Deadline-accurate content release for an in-flight send: keep
+      // the skeleton so the outcome can still be recorded, drop the
+      // content now rather than at the next sweep tick.
+      redact(draft);
+      return;
+    }
+    terminate(draft, "superseded");
   }
 
   const store: AnnounceDraftStore = {
@@ -127,6 +173,7 @@ export function createAnnounceDraftStore(
           draft.guildId === input.guildId &&
           draft.channelId === input.channelId
         ) {
+          clearExpiry(id);
           drafts.delete(id);
         }
       }
@@ -143,11 +190,18 @@ export function createAnnounceDraftStore(
         state: "preview",
       };
       drafts.set(draft.id, draft);
+      scheduleExpiry(draft);
       return draft;
     },
     get(id) {
       const draft = drafts.get(id);
       if (!draft) return undefined;
+      if (draft.state === "posting" && now() >= draft.expiresAt) {
+        // Lazy deadline release: a read must never observe posting
+        // content past expiresAt, even if the deadline timer has not
+        // fired yet. The skeleton stays for outcome tracking.
+        redact(draft);
+      }
       if (isExpiredPreview(draft)) {
         terminate(draft, "superseded");
         return undefined;
@@ -194,7 +248,14 @@ export function createAnnounceDraftStore(
           redact(draft);
           continue;
         }
-        if (isExpiredPreview(draft) || isTerminalDraftState(draft.state)) {
+        if (isExpiredPreview(draft)) {
+          // Terminate before dropping so the skeleton is redacted and
+          // its deadline timer is released through the same path as
+          // every other terminal transition.
+          terminate(draft, "superseded");
+        }
+        if (isTerminalDraftState(draft.state)) {
+          clearExpiry(id);
           drafts.delete(id);
           removed += 1;
         }
